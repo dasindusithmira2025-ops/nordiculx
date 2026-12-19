@@ -29,12 +29,14 @@ export default async function AdminDashboard() {
     canModerateReviews,
     canSeeSupport,
     canSeeProducts,
+    canManageProducts,
   ] = await Promise.all([
     staffCan('orders.view'),
     staffCan('orders.manage'),
     staffCan('reviews.moderate'),
     staffCan('support.view'),
     staffCan('products.view'),
+    staffCan('products.manage'),
   ]);
 
   const [overview, recent] = await Promise.all([
@@ -88,7 +90,7 @@ export default async function AdminDashboard() {
     stats.push({
       label: 'Low stock',
       value: overview.lowStock ?? 0,
-      href: '/admin/products',
+      href: '/admin/products?stock=low',
     });
   }
 
@@ -103,6 +105,28 @@ export default async function AdminDashboard() {
       ? null
       : 'Rate limits are in-process only — not safe across multiple instances.',
   ].filter(Boolean);
+  const tasks = [
+    canManageProducts && {
+      title: 'Add a product',
+      description: 'Enter the price, stock and first photo.',
+      href: '/admin/products/new',
+    },
+    canSeeProducts && {
+      title: 'Browse products',
+      description: 'Find an item by name or SKU.',
+      href: '/admin/products',
+    },
+    canSeeOrders && {
+      title: 'Find an order',
+      description: 'Check payment and fulfilment status.',
+      href: '/admin/orders',
+    },
+    canSeeSupport && {
+      title: 'Open support inbox',
+      description: 'Review and respond to customer requests.',
+      href: '/admin/support',
+    },
+  ];
 
   return (
     <div>
@@ -112,6 +136,32 @@ export default async function AdminDashboard() {
           Good to see you, {user.firstName ?? 'there'}
         </h1>
       </header>
+
+      <section aria-labelledby="admin-tasks" className="mt-7">
+        <h2 id="admin-tasks" className="text-fg text-base font-semibold">
+          Common tasks
+        </h2>
+        <ul className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {tasks.map(
+            (task) =>
+              task && (
+                <li key={task.href}>
+                  <Link
+                    href={task.href}
+                    className="border-line bg-surface hover:bg-accent-soft block h-full rounded-lg border p-4"
+                  >
+                    <span className="text-fg block text-sm font-semibold">
+                      {task.title}
+                    </span>
+                    <span className="text-fg-muted mt-1 block text-sm">
+                      {task.description}
+                    </span>
+                  </Link>
+                </li>
+              ),
+          )}
+        </ul>
+      </section>
 
       {warnings.length > 0 ? (
         <div className="border-signal-warning mt-8 border-l px-4 py-3">

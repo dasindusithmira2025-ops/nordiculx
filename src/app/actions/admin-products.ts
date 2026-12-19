@@ -23,6 +23,10 @@ import {
 } from '@/lib/db/schema';
 import { requireStaff } from '@/lib/auth';
 import { recordAudit } from '@/lib/admin/audit';
+import {
+  discardProductImage,
+  prepareProductImage,
+} from '@/lib/admin/product-image';
 import { notifyRestock } from '@/lib/back-in-stock';
 import {
   actionError,
@@ -696,7 +700,7 @@ const mediaSchema = z.object({
   productId: uuidSchema,
   id: z.union([uuidSchema, z.literal('')]),
   kind: z.enum(mediaKindEnum.enumValues),
-  url: z.string().trim().min(1, 'Enter a media URL.').max(500),
+  url: z.string().trim().max(500),
   posterUrl: optionalText(500),
   // Empty is allowed but must be deliberate: a decorative asset has an empty
   // alt, a missing one is a bug. See docs/ACCESSIBILITY.md.
@@ -713,7 +717,7 @@ export async function saveProductMedia(
     productId: formData.get('productId'),
     id: formData.get('id') ?? '',
     kind: formData.get('kind') || 'image',
-    url: formData.get('url'),
+    url: formData.get('url') ?? '',
     posterUrl: formData.get('posterUrl') ?? '',
     alt: formData.get('alt') ?? '',
     sortOrder: formData.get('sortOrder') || 0,
@@ -727,44 +731,73 @@ export async function saveProductMedia(
   const product = await loadProduct(input.productId);
   if (!product) return actionError('Product not found.');
 
-  if (input.id) {
-    const updated = await db
-      .update(productMedia)
-      .set({
-        kind: input.kind,
-        url: input.url,
-        posterUrl: input.posterUrl,
-        alt: input.alt,
-        sortOrder: input.sortOrder,
-      })
-      .where(
-        and(
-          eq(productMedia.id, input.id),
-          eq(productMedia.productId, input.productId),
-        ),
-      )
-      .returning({ id: productMedia.id });
-    if (!updated[0])
-      return actionError('That asset belongs to another product.');
-  } else {
-    await db.insert(productMedia).values({
-      productId: input.productId,
-      kind: input.kind,
-      url: input.url,
-      posterUrl: input.posterUrl,
-      alt: input.alt,
-      sortOrder: input.sortOrder,
-    });
+  const file = formData.get('imageFile');
+  if (input.kind !== 'image' && file instanceof File && file.size > 0) {
+    return actionError(
+      'Choose Image to upload a photo. For video, enter a URL.',
+    );
   }
+  let image;
+  try {
+    image = await prepareProductImage(file);
+  } catch (error) {
+    return actionError(
+      error instanceof Error ? error.message : 'Image upload failed.',
+    );
+  }
+  const url = image?.url || input.url;
+  if (!url) return actionError('Choose an image file or enter a media URL.');
 
-  await recordAudit({
-    actor,
-    action: input.id ? 'product_media.updated' : 'product_media.created',
-    entityType: 'product',
-    entityId: input.productId,
-    changes: { url: { from: null, to: input.url } },
-  });
+  const saved = await db
+    .transaction(async (tx) => {
+      if (input.id) {
+        const updated = await tx
+          .update(productMedia)
+          .set({
+            kind: input.kind,
+            url,
+            posterUrl: input.posterUrl,
+            alt: input.alt,
+            sortOrder: input.sortOrder,
+          })
+          .where(
+            and(
+              eq(productMedia.id, input.id),
+              eq(productMedia.productId, input.productId),
+            ),
+          )
+          .returning({ id: productMedia.id });
+        if (!updated[0]) return false;
+      } else {
+        await tx.insert(productMedia).values({
+          productId: input.productId,
+          kind: input.kind,
+          url,
+          posterUrl: input.posterUrl,
+          alt: input.alt,
+          sortOrder: input.sortOrder,
+        });
+      }
 
+      await recordAudit({
+        actor,
+        action: input.id ? 'product_media.updated' : 'product_media.created',
+        entityType: 'product',
+        entityId: input.productId,
+        changes: { url: { from: null, to: url } },
+        tx,
+      });
+      return true;
+    })
+    .catch((error) => {
+      console.error('Could not save product media', error);
+      return false;
+    });
+
+  if (!saved) {
+    await discardProductImage(image);
+    return actionError('The image could not be attached to this product.');
+  }
   catalogueRevalidate(product.slug, input.productId);
   return actionOk();
 }

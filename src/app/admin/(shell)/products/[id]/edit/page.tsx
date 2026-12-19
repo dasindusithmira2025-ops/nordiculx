@@ -69,16 +69,15 @@ export default async function EditProductPage({
         title={product.name}
         description={
           <>
-            Everything about this product. Prices and stock sit with each
-            variant below — a 30ml and a 100ml are different prices and
-            different stock.{' '}
-            <Link
-              href={`/product/${product.slug}`}
-              className="link-underline text-fg"
-            >
-              View on the storefront
-            </Link>
-            .
+            Edit the listing, manage prices and stock by variant, or add photos.{' '}
+            {product.status === 'published' && !product.deletedAt ? (
+              <Link
+                href={`/product/${product.slug}`}
+                className="link-underline text-fg"
+              >
+                View on the storefront
+              </Link>
+            ) : null}
           </>
         }
         actions={
@@ -96,6 +95,25 @@ export default async function EditProductPage({
         ]}
       />
 
+      <nav
+        aria-label="Product editor sections"
+        className="flex flex-wrap gap-2"
+      >
+        {[
+          { href: '#product-details', label: 'Product details' },
+          { href: '#variants', label: 'Prices & stock' },
+          { href: '#product-photos', label: 'Photos & video' },
+        ].map((item) => (
+          <a
+            key={item.href}
+            href={item.href}
+            className="border-line bg-surface hover:bg-accent-soft text-fg rounded-md border px-4 py-2 text-sm font-medium"
+          >
+            {item.label}
+          </a>
+        ))}
+      </nav>
+
       {product.deletedAt ? (
         <p
           role="status"
@@ -106,42 +124,48 @@ export default async function EditProductPage({
         </p>
       ) : null}
 
-      <ProductForm
-        values={{
-          id: product.id,
-          name: product.name,
-          slug: product.slug,
-          status: product.status,
-          brandId: product.brandId,
-          categoryId: product.categoryId ?? '',
-          subtitle: product.subtitle ?? '',
-          excerpt: product.excerpt ?? '',
-          description: product.description ?? '',
-          benefits: product.benefits.join('\n'),
-          howToUse: product.howToUse ?? '',
-          ingredientsList: product.ingredientsList ?? '',
-          routineStep: product.routineStep ?? '',
-          suitableSkinTypes: product.suitableSkinTypes,
-          collectionIds: product.collectionIds,
-          concernIds: product.concernIds,
-          featured: product.featured,
-          bestSeller: product.bestSeller,
-          newUntil: dateInput(product.newUntil),
-          seoTitle: product.seoTitle ?? '',
-          seoDescription: product.seoDescription ?? '',
-        }}
-        brands={refs.brands}
-        categories={refs.categories}
-        collections={refs.collections}
-        concerns={refs.concerns}
-        statuses={publishStatusEnum.enumValues}
-        skinTypes={skinTypeEnum.enumValues}
-        routineSteps={routineStepEnum.enumValues}
-        unitsSold={product.unitsSold}
-      />
+      <div id="product-details" className="scroll-mt-4">
+        <ProductForm
+          values={{
+            id: product.id,
+            name: product.name,
+            slug: product.slug,
+            status: product.status,
+            brandId: product.brandId,
+            categoryId: product.categoryId ?? '',
+            subtitle: product.subtitle ?? '',
+            excerpt: product.excerpt ?? '',
+            description: product.description ?? '',
+            benefits: product.benefits.join('\n'),
+            howToUse: product.howToUse ?? '',
+            ingredientsList: product.ingredientsList ?? '',
+            routineStep: product.routineStep ?? '',
+            suitableSkinTypes: product.suitableSkinTypes,
+            collectionIds: product.collectionIds,
+            concernIds: product.concernIds,
+            featured: product.featured,
+            bestSeller: product.bestSeller,
+            newUntil: dateInput(product.newUntil),
+            seoTitle: product.seoTitle ?? '',
+            seoDescription: product.seoDescription ?? '',
+          }}
+          brands={refs.brands}
+          categories={refs.categories}
+          collections={refs.collections}
+          concerns={refs.concerns}
+          statuses={publishStatusEnum.enumValues}
+          skinTypes={skinTypeEnum.enumValues}
+          routineSteps={routineStepEnum.enumValues}
+          unitsSold={product.unitsSold}
+        />
+      </div>
 
       {/* --- variants ------------------------------------------------------ */}
-      <section aria-label="Variants" className="border-line border-t pt-8">
+      <section
+        id="variants"
+        aria-label="Prices and stock"
+        className="border-line scroll-mt-4 border-t pt-8"
+      >
         <h2 className="font-display text-fg text-xl">
           Variants, pricing and stock
         </h2>
@@ -201,8 +225,12 @@ export default async function EditProductPage({
       </section>
 
       {/* --- media --------------------------------------------------------- */}
-      <section aria-label="Media" className="border-line border-t pt-8">
-        <h2 className="font-display text-fg text-xl">Media</h2>
+      <section
+        id="product-photos"
+        aria-label="Photos and video"
+        className="border-line scroll-mt-4 border-t pt-8"
+      >
+        <h2 className="font-display text-fg text-xl">Photos &amp; video</h2>
         <p className="text-fg-subtle mt-1 text-xs">
           The lowest position is the primary image; the next one is the hover
           shot on product cards. Alt text may be empty only for a genuinely
@@ -231,10 +259,14 @@ export default async function EditProductPage({
 
           <details className="border-line border">
             <summary className="text-fg cursor-pointer px-4 py-3 text-sm">
-              Add an asset
+              Add a photo or video
             </summary>
             <div className="border-line border-t p-4">
-              <RowForm id="" action={saveProductMedia} saveLabel="Add asset">
+              <RowForm
+                id=""
+                action={saveProductMedia}
+                saveLabel="Save photo or video"
+              >
                 <input type="hidden" name="productId" value={product.id} />
                 <MediaFields asset={null} />
               </RowForm>
@@ -458,10 +490,17 @@ function MediaFields({
           ))}
         </select>
       </Cell>
-      <Cell label="URL">
+      <Cell label="Upload photo" hint="JPEG, PNG or WebP, up to 8 MB.">
+        <input
+          type="file"
+          name="imageFile"
+          accept="image/jpeg,image/png,image/webp"
+          className={adminField}
+        />
+      </Cell>
+      <Cell label="URL" hint="Use a URL for video or an existing image.">
         <input
           name="url"
-          required
           maxLength={500}
           placeholder="/media/products/example.webp"
           defaultValue={asset?.url ?? ''}

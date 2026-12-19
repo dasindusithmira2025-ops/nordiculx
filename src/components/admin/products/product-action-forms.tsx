@@ -20,7 +20,9 @@ function FormResult({ state }: { state: ActionResult | null }) {
           : 'text-signal-danger mt-2 text-xs'
       }
     >
-      {state.ok ? 'Saved.' : state.error}
+      {state.ok
+        ? 'Saved.'
+        : [state.error, ...Object.values(state.fieldErrors ?? {})].join(' ')}
     </p>
   );
 }

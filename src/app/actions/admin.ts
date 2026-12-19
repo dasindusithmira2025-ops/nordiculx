@@ -1,6 +1,7 @@
 'use server';
 
 import { revalidatePath } from 'next/cache';
+import { redirect } from 'next/navigation';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/lib/db';
@@ -25,6 +26,10 @@ import {
 } from '@/lib/db/schema';
 import { requireStaff } from '@/lib/auth';
 import { recordAudit } from '@/lib/admin/audit';
+import {
+  discardProductImage,
+  prepareProductImage,
+} from '@/lib/admin/product-image';
 import { getOrderByReference } from '@/lib/orders';
 import { canMoveOrderTo } from '@/lib/orders/fulfilment';
 import { releaseOrderReservation } from '@/lib/checkout/cancel-payment';
@@ -508,81 +513,100 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
 
   const slug = await uniqueSlug(input.name);
   let productId = '';
+  let image;
+  try {
+    image = await prepareProductImage(formData.get('imageFile'));
+  } catch (error) {
+    return actionError(
+      error instanceof Error ? error.message : 'Image upload failed.',
+    );
+  }
+  const imageUrl = image?.url || input.imageUrl || null;
 
-  await db.transaction(async (tx) => {
-    const [product] = await tx
-      .insert(products)
-      .values({
-        name: input.name,
-        slug,
-        brandId: input.brandId,
-        categoryId: input.categoryId || null,
-        description: input.description || null,
-        excerpt: input.description
-          ? input.description.slice(0, 220).replace(/\s+\S*$/, '')
-          : null,
-        status: input.status,
-        seoTitle: `${input.name} | Nordic Lux`,
-      })
-      .returning({ id: products.id });
-    productId = product!.id;
+  await db
+    .transaction(async (tx) => {
+      const [product] = await tx
+        .insert(products)
+        .values({
+          name: input.name,
+          slug,
+          brandId: input.brandId,
+          categoryId: input.categoryId || null,
+          description: input.description || null,
+          excerpt: input.description
+            ? input.description.slice(0, 220).replace(/\s+\S*$/, '')
+            : null,
+          status: input.status,
+          seoTitle: `${input.name} | Nordic Lux`,
+        })
+        .returning({ id: products.id });
+      productId = product!.id;
 
-    const [variant] = await tx
-      .insert(productVariants)
-      .values({
-        productId,
-        sku: input.sku,
-        name: input.variantName,
-        price: input.price,
-        status: input.status,
-        isDefault: true,
-        sortOrder: 0,
-        imageUrl: input.imageUrl || null,
-      })
-      .returning({ id: productVariants.id });
+      const [variant] = await tx
+        .insert(productVariants)
+        .values({
+          productId,
+          sku: input.sku,
+          name: input.variantName,
+          price: input.price,
+          status: input.status,
+          isDefault: true,
+          sortOrder: 0,
+          imageUrl,
+        })
+        .returning({ id: productVariants.id });
 
-    await tx.insert(inventoryItems).values({
-      variantId: variant!.id,
-      onHand: input.stock,
-      reserved: 0,
-    });
-
-    await tx.insert(inventoryMovements).values({
-      variantId: variant!.id,
-      reason: 'received',
-      onHandDelta: input.stock,
-      reservedDelta: 0,
-      onHandAfter: input.stock,
-      reservedAfter: 0,
-      referenceType: 'admin_product',
-      referenceId: productId,
-      note: 'Initial stock',
-      actorId: actor.id,
-    });
-
-    if (input.imageUrl) {
-      await tx.insert(productMedia).values({
-        productId,
+      await tx.insert(inventoryItems).values({
         variantId: variant!.id,
-        kind: 'image',
-        url: input.imageUrl,
-        alt: input.imageAlt || input.name,
-        sortOrder: 0,
+        onHand: input.stock,
+        reserved: 0,
       });
-    }
 
-    await recordAudit({
-      actor,
-      action: 'product.created',
-      entityType: 'product',
-      entityId: productId,
-      changes: { sku: { from: null, to: input.sku } },
-      tx,
+      await tx.insert(inventoryMovements).values({
+        variantId: variant!.id,
+        reason: 'received',
+        onHandDelta: input.stock,
+        reservedDelta: 0,
+        onHandAfter: input.stock,
+        reservedAfter: 0,
+        referenceType: 'admin_product',
+        referenceId: productId,
+        note: 'Initial stock',
+        actorId: actor.id,
+      });
+
+      if (imageUrl) {
+        await tx.insert(productMedia).values({
+          productId,
+          variantId: variant!.id,
+          kind: 'image',
+          url: imageUrl,
+          alt: input.imageAlt || input.name,
+          sortOrder: 0,
+        });
+      }
+
+      await recordAudit({
+        actor,
+        action: 'product.created',
+        entityType: 'product',
+        entityId: productId,
+        changes: { sku: { from: null, to: input.sku } },
+        tx,
+      });
+    })
+    .catch(async (error) => {
+      await discardProductImage(image);
+      console.error('Could not create product', error);
+      productId = '';
     });
-  });
 
+  if (!productId)
+    return actionError(
+      'The product could not be saved. Check that the SKU is unique and try again.',
+    );
   catalogueRevalidate(slug);
-  return actionOk();
+  redirect(`/admin/products/${productId}/edit`);
 }
 
 /**

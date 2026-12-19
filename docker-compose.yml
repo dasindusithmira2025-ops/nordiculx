@@ -132,6 +132,8 @@ services:
       SMTP_HOST: mailpit
     ports:
       - '3000:3000'
+    volumes:
+      - app_media:/app/storage
     depends_on:
       postgres:
         condition: service_healthy
@@ -151,6 +153,7 @@ services:
       start_period: 30s
 
 volumes:
+  app_media:
   postgres_data:
   valkey_data:
   meilisearch_data:

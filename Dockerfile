@@ -36,6 +36,7 @@ COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
 # Migrations and scripts ship with the image so `db:migrate` can run in-container.
 COPY --from=builder --chown=nextjs:nodejs /app/src/lib/db/migrations ./src/lib/db/migrations
 COPY --from=builder --chown=nextjs:nodejs /app/scripts ./scripts
+RUN mkdir -p /app/storage && chown nextjs:nodejs /app/storage
 
 USER nextjs
 EXPOSE 3000

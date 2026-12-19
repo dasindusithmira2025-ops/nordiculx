@@ -70,6 +70,10 @@ const retiredConcernSlugs = [
 ];
 
 const nextConfig: NextConfig = {
+  ...(process.env.NODE_ENV === 'development' &&
+  process.env.NORDICLUX_ADMIN_PREVIEW === '1'
+    ? { distDir: '.next/admin-preview' }
+    : {}),
   reactStrictMode: true,
   poweredByHeader: false,
   output: 'standalone',
@@ -83,6 +87,7 @@ const nextConfig: NextConfig = {
   },
   experimental: {
     authInterrupts: true,
+    serverActions: { bodySizeLimit: '9mb' },
     optimizePackageImports: ['@/components/ui'],
   },
   async headers() {

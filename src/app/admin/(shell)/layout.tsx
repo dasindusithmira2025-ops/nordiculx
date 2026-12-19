@@ -58,7 +58,13 @@ export default async function AdminShellLayout({
   ).map(({ href, label }) => ({ href, label }));
 
   return (
-    <div className="lg:grid lg:min-h-dvh lg:grid-cols-[15rem_1fr]">
+    <div className="lg:grid lg:min-h-dvh lg:grid-cols-[16rem_minmax(0,1fr)]">
+      <a
+        href="#main"
+        className="focus:bg-surface sr-only focus:not-sr-only focus:fixed focus:z-50 focus:p-3"
+      >
+        Skip to admin content
+      </a>
       <aside className="border-line bg-surface-sunken border-b lg:sticky lg:top-0 lg:h-dvh lg:border-r lg:border-b-0">
         <AdminNav
           items={items}
@@ -67,7 +73,11 @@ export default async function AdminShellLayout({
         />
       </aside>
 
-      <main id="main" className="min-w-0 px-6 py-10 lg:px-10">
+      <main
+        id="main"
+        tabIndex={-1}
+        className="min-w-0 px-4 py-6 sm:px-6 lg:px-8 lg:py-8"
+      >
         {children}
       </main>
     </div>

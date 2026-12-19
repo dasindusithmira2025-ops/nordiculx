@@ -345,7 +345,7 @@ export function ProductForm({
       {/* Sticky so the save control is reachable without scrolling back up a
           long form, which is the whole reason the previous screen only ever
           edited price. */}
-      <div className="border-line bg-surface sticky bottom-0 -mx-6 flex flex-wrap items-center gap-4 border-t px-6 py-4 lg:mx-0 lg:px-0">
+      <div className="border-line bg-surface sticky bottom-0 z-10 flex flex-wrap items-center gap-4 rounded-t-lg border px-4 py-3">
         {/* `disabled` while pending is what stops a double-click creating two
             writes; the action is idempotent either way, but the second one
             would race the first's revalidation. */}
