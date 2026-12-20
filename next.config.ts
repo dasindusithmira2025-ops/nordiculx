@@ -77,6 +77,15 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   output: 'standalone',
+  // The fallback loads its WASM binary and worker dynamically, including when
+  // the built-in Next.js image optimizer uses Sharp from a standalone bundle.
+  outputFileTracingIncludes: {
+    '/*': [
+      'node_modules/@img/sharp-wasm32/**/*',
+      'node_modules/@emnapi/runtime/**/*',
+      'node_modules/sharp/src/build/Release/*.node',
+    ],
+  },
   images: {
     formats: ['image/avif', 'image/webp'],
     remotePatterns: [

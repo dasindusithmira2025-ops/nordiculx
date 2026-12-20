@@ -1,0 +1,7 @@
+.git
+.env
+.env.*
+.next
+.tmp
+node_modules
+storage

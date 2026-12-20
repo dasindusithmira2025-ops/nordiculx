@@ -2,23 +2,38 @@
 # Multi-stage: dependencies are installed once, the app is compiled, and only
 # the standalone output ships. Final image runs as a non-root user.
 
-FROM node:24-alpine AS base
-RUN apk add --no-cache libc6-compat
+FROM node:24-alpine3.25 AS base
+ARG NORDICLUX_SHARP_BASELINE=0
+RUN apk add --no-cache libc6-compat \
+ && if [ "$NORDICLUX_SHARP_BASELINE" = "1" ]; then \
+      apk add --no-cache vips-cpp vips-heif libheif-aom; \
+    fi
 WORKDIR /app
 
 # --- dependencies ------------------------------------------------------------
 FROM base AS deps
+ARG NORDICLUX_SHARP_WASM=0
 COPY package.json package-lock.json ./
-RUN npm ci
+COPY scripts/configure-sharp.mjs ./scripts/configure-sharp.mjs
+RUN if [ "$NORDICLUX_SHARP_BASELINE" = "1" ]; then \
+      apk add --no-cache build-base python3 pkgconf vips-dev; \
+    fi \
+ && SHARP_IGNORE_GLOBAL_LIBVIPS=1 NORDICLUX_SHARP_WASM=$NORDICLUX_SHARP_WASM npm ci --include=optional \
+ && if [ "$NORDICLUX_SHARP_BASELINE" = "1" ]; then \
+      CFLAGS=-march=x86-64 CXXFLAGS=-march=x86-64 npm_config_nodedir=/usr/local \
+        npm explore sharp -- npm run build; \
+    fi
 
 # --- build -------------------------------------------------------------------
 FROM base AS builder
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-# Build-time env only. Real secrets are injected at runtime, never baked in.
+# The optional build environment is mounted only for this command.
 ENV NEXT_TELEMETRY_DISABLED=1
-ENV SKIP_ENV_VALIDATION=1
-RUN npm run build
+RUN --mount=type=secret,id=build_env \
+    if [ -f /run/secrets/build_env ]; then \
+      node --env-file=/run/secrets/build_env node_modules/next/dist/bin/next build; \
+    else npm run build; fi
 
 # --- runtime -----------------------------------------------------------------
 FROM base AS runner

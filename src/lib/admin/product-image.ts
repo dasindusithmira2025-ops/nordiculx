@@ -1,15 +1,11 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
-import sharp from 'sharp';
+import { dirname } from 'node:path';
 import { env } from '@/lib/env';
+import { productImagePath } from './product-image-path';
 
 const maxBytes = 8 * 1024 * 1024;
-
-export function productImagePath(filename: string) {
-  return join(env.STORAGE_LOCAL_PATH, 'product-images', filename);
-}
 
 export async function prepareProductImage(file: FormDataEntryValue | null) {
   if (!(file instanceof File) || file.size === 0) return null;
@@ -20,6 +16,9 @@ export async function prepareProductImage(file: FormDataEntryValue | null) {
     );
   }
 
+  // Sharp prefers a supported native binary and falls back to the installed
+  // WebAssembly binding on older CPUs. Serving an existing file needs neither.
+  const { default: sharp } = await import('sharp');
   let bytes: Buffer;
   try {
     const image = sharp(Buffer.from(await file.arrayBuffer()), {
@@ -43,7 +42,7 @@ export async function prepareProductImage(file: FormDataEntryValue | null) {
   const filename = `${randomUUID()}.webp`;
   const path = productImagePath(filename);
   try {
-    await mkdir(join(env.STORAGE_LOCAL_PATH, 'product-images'), {
+    await mkdir(dirname(path), {
       recursive: true,
     });
     await writeFile(path, bytes, { flag: 'wx' });

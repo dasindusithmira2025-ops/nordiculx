@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { productImagePath } from '@/lib/admin/product-image';
+import { productImagePath } from '@/lib/admin/product-image-path';
 
 export async function GET(
   _request: Request,

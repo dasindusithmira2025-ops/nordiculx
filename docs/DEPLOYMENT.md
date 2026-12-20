@@ -46,6 +46,54 @@ npm run start
 
 `output: 'standalone'` is set, so `Dockerfile` ships only the traced runtime.
 
+### Pterodactyl / older Linux x64 CPUs
+
+Use a Node.js 22 or 24 server image and install dependencies inside the Linux
+container. Run from the persistent application directory (typically
+`/home/container`):
+
+```bash
+npm ci --include=dev --include=optional
+npm run typecheck
+npm run build
+cp -a public .next/standalone/
+mkdir -p .next/standalone/.next
+cp -a .next/static .next/standalone/.next/
+```
+
+Set the Pterodactyl startup command to:
+
+```bash
+HOSTNAME=0.0.0.0 PORT="${SERVER_PORT:-3000}" node .next/standalone/server.js
+```
+
+Set `STORAGE_DRIVER=local` and use an **absolute, persistent, writable**
+`STORAGE_LOCAL_PATH` such as `/home/container/storage`. Keep that same path
+across builds and restarts. Make the production environment available to both
+the build and the startup command. If using an env file to start Node, pass its
+absolute path with `node --env-file=/home/container/.env`.
+
+The install selects WebAssembly when the Linux x64 CPU lacks x86-64-v2. Keep
+npm lifecycle scripts enabled so the selection happens on every clean install.
+If building on a different machine for an older server, use
+`NORDICLUX_SHARP_WASM=1 npm ci --include=dev --include=optional`, or pass
+`--build-arg NORDICLUX_SHARP_WASM=1` to the Docker build. Standalone output
+includes the fallback for both uploads and Next.js image optimization.
+Keep `sharp` and `@img/sharp-wasm32` on the same version when upgrading.
+
+Node's WASM SIMD support can require SSE4.1 on x64. If the host also lacks
+SSE4.1, build a custom server image with
+`--build-arg NORDICLUX_SHARP_BASELINE=1`. This compiles Sharp for baseline x64
+against the distribution's libvips and keeps the runtime libraries in the image.
+Use that image as the Pterodactyl server image on a host that permits custom images.
+Mount the build environment as a Docker build secret. The prerendered sitemap
+needs to connect to a migrated database during the build:
+
+```bash
+docker build --secret id=build_env,src=.env \
+  --build-arg NORDICLUX_SHARP_BASELINE=1 -t nordic-lux:baseline .
+```
+
 Note: production **startup** validates cross-field environment invariants
 (HTTPS, real payment driver, real mail driver). `next build` deliberately skips
 them — it evaluates server modules with `NODE_ENV=production` before deployment
