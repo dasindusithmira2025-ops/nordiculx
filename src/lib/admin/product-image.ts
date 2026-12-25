@@ -1,24 +1,52 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
 import { mkdir, unlink, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { dirname } from 'node:path';
 import { env } from '@/lib/env';
 import { productImagePath } from './product-image-path';
 
 const maxBytes = 8 * 1024 * 1024;
+const requireFromServer = createRequire(import.meta.url);
 
-export async function prepareProductImage(file: FormDataEntryValue | null) {
-  if (!(file instanceof File) || file.size === 0) return null;
-  if (file.size > maxBytes) throw new Error('Choose an image under 8 MB.');
+export async function prepareProductImage(
+  file: FormDataEntryValue | null,
+  kind: 'image' | 'video' = 'image',
+) {
+  // Multipart decoders may omit an unselected file input or send a placeholder.
+  if (file === null || file === '') return null;
+  if (!(file instanceof File))
+    throw new Error('Choose an image file to upload.');
+  // React's Node multipart decoder can turn an unnamed part into a generic Blob.
+  if (
+    file.size === 0 &&
+    (file.name === '' ||
+      (file.name === 'blob' && file.type === 'application/octet-stream'))
+  ) {
+    return null;
+  }
+  if (kind === 'video') {
+    throw new Error('Choose Image to upload a photo. For video, enter a URL.');
+  }
+  if (file.size === 0) throw new Error('The selected image is empty.');
+  if (file.size > maxBytes) throw new Error('Choose an image up to 8 MB.');
   if (env.STORAGE_DRIVER !== 'local') {
     throw new Error(
       'Image uploads are unavailable with the current storage configuration. Enter an image URL.',
     );
   }
 
-  // Sharp prefers a supported native binary and falls back to the installed
-  // WebAssembly binding on older CPUs. Serving an existing file needs neither.
-  const { default: sharp } = await import('sharp');
+  // Load the native/WASM bindings through Node inside this catch boundary.
+  // Turbopack's async external loader can reject outside the awaiting action.
+  let sharp: typeof import('sharp').default;
+  try {
+    sharp = requireFromServer('sharp');
+  } catch (error) {
+    console.error('Could not initialize the product image processor', error);
+    throw new Error(
+      'Image processing is unavailable. Try again later or enter an image URL.',
+    );
+  }
   let bytes: Buffer;
   try {
     const image = sharp(Buffer.from(await file.arrayBuffer()), {

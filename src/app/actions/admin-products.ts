@@ -708,6 +708,14 @@ const mediaSchema = z.object({
   sortOrder: z.coerce.number().int().min(0).max(999),
 });
 
+function isMediaUrl(value: string) {
+  if (/[\s\\\p{Cc}]/u.test(value)) return false;
+  if (value.startsWith('/')) return !value.startsWith('//');
+  if (!/^https?:\/\//i.test(value) || !URL.canParse(value)) return false;
+  const url = new URL(value);
+  return !url.username && !url.password;
+}
+
 export async function saveProductMedia(
   formData: FormData,
 ): Promise<ActionResult> {
@@ -731,43 +739,74 @@ export async function saveProductMedia(
   const product = await loadProduct(input.productId);
   if (!product) return actionError('Product not found.');
 
-  const file = formData.get('imageFile');
-  if (input.kind !== 'image' && file instanceof File && file.size > 0) {
+  const mediaId = input.id;
+  const existing = mediaId
+    ? await db.query.productMedia.findFirst({
+        columns: { kind: true, url: true, posterUrl: true },
+        where: and(
+          eq(productMedia.id, mediaId),
+          eq(productMedia.productId, product.id),
+        ),
+      })
+    : undefined;
+  if (mediaId && !existing) return actionError('Media item not found.');
+
+  const submittedUrl = input.url === existing?.url ? '' : input.url;
+  const existingUrl = existing?.kind === input.kind ? existing.url : '';
+  if (
+    input.posterUrl &&
+    input.posterUrl !== existing?.posterUrl &&
+    !isMediaUrl(input.posterUrl)
+  ) {
     return actionError(
-      'Choose Image to upload a photo. For video, enter a URL.',
+      'Enter a valid poster URL starting with /, http:// or https://.',
     );
   }
   let image;
   try {
-    image = await prepareProductImage(file);
+    image = await prepareProductImage(formData.get('imageFile'), input.kind);
   } catch (error) {
     return actionError(
       error instanceof Error ? error.message : 'Image upload failed.',
     );
   }
-  const url = image?.url || input.url;
-  if (!url) return actionError('Choose an image file or enter a media URL.');
+  if (!image && submittedUrl && !isMediaUrl(submittedUrl)) {
+    return actionError(
+      'Enter a valid media URL starting with /, http:// or https://.',
+    );
+  }
+  const url = image?.url || submittedUrl || existingUrl;
+  if (!url) {
+    return actionError(
+      input.kind === 'video'
+        ? 'Enter a video URL.'
+        : 'Choose a photo or enter an image URL.',
+    );
+  }
 
   const saved = await db
     .transaction(async (tx) => {
-      if (input.id) {
+      let savedUrl = url;
+      if (mediaId) {
         const updated = await tx
           .update(productMedia)
           .set({
             kind: input.kind,
-            url,
+            // Leave the stored URL intact when saving only metadata.
+            url: image || submittedUrl ? url : undefined,
             posterUrl: input.posterUrl,
             alt: input.alt,
             sortOrder: input.sortOrder,
           })
           .where(
             and(
-              eq(productMedia.id, input.id),
+              eq(productMedia.id, mediaId),
               eq(productMedia.productId, input.productId),
             ),
           )
-          .returning({ id: productMedia.id });
+          .returning({ url: productMedia.url });
         if (!updated[0]) return false;
+        savedUrl = updated[0].url;
       } else {
         await tx.insert(productMedia).values({
           productId: input.productId,
@@ -784,7 +823,7 @@ export async function saveProductMedia(
         action: input.id ? 'product_media.updated' : 'product_media.created',
         entityType: 'product',
         entityId: input.productId,
-        changes: { url: { from: null, to: url } },
+        changes: { url: { from: existing?.url ?? null, to: savedUrl } },
         tx,
       });
       return true;
@@ -796,7 +835,7 @@ export async function saveProductMedia(
 
   if (!saved) {
     await discardProductImage(image);
-    return actionError('The image could not be attached to this product.');
+    return actionError('The media could not be saved. Please try again.');
   }
   catalogueRevalidate(product.slug, input.productId);
   return actionOk();
