@@ -18,6 +18,7 @@ import {
   skinTypeEnum,
 } from '@/lib/db/schema';
 import { formatMoney } from '@/lib/money';
+import { PhotoInput } from '@/components/admin/photo-input';
 import { Badge } from '@/components/ui/display';
 import { adminField, Cell, PageHeader } from '@/components/admin/admin-ui';
 import { RowForm } from '@/components/admin/row-form';
@@ -491,8 +492,7 @@ function MediaFields({
         </select>
       </Cell>
       <Cell label="Upload photo" hint="JPEG, PNG or WebP, up to 8 MB.">
-        <input
-          type="file"
+        <PhotoInput
           name="imageFile"
           accept="image/jpeg,image/png,image/webp"
           className={adminField}

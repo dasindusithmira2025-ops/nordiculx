@@ -82,7 +82,11 @@ includes the fallback for both uploads and Next.js image optimization.
 Keep `sharp` and `@img/sharp-wasm32` on the same version when upgrading.
 
 Node's WASM SIMD support can require SSE4.1 on x64. If the host also lacks
-SSE4.1, build a custom server image with
+SSE4.1, the app runs without Sharp: the admin browser shrinks photos before
+upload, the server stores them without re-encoding, and Next.js image
+optimization is off. Build the app on the CPU that will serve it so this is
+detected. To keep server-side processing on such a host, build a custom server
+image with
 `--build-arg NORDICLUX_SHARP_BASELINE=1`. This compiles Sharp for baseline x64
 against the distribution's libvips and keeps the runtime libraries in the image.
 Use that image as the Pterodactyl server image on a host that permits custom images.

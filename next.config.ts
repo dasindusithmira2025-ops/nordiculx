@@ -1,4 +1,16 @@
+import { createRequire } from 'node:module';
+import { join } from 'node:path';
 import type { NextConfig } from 'next';
+
+/** False on CPUs too old for both the native and WebAssembly builds. */
+function sharpLoads() {
+  try {
+    createRequire(join(process.cwd(), 'package.json'))('sharp');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Security headers applied to every response. See docs/SECURITY.md.
@@ -87,6 +99,8 @@ const nextConfig: NextConfig = {
     ],
   },
   images: {
+    // Without Sharp the optimizer cannot run, so serve the originals.
+    unoptimized: !sharpLoads(),
     formats: ['image/avif', 'image/webp'],
     remotePatterns: [
       { protocol: 'https', hostname: 'images.unsplash.com' },

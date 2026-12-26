@@ -1,6 +1,7 @@
 import Link from 'next/link';
 import { requireStaff } from '@/lib/auth';
 import { getAdminProductReferences } from '@/lib/admin/queries';
+import { PhotoInput } from '@/components/admin/photo-input';
 import { CreateProductForm } from '@/components/admin/products/product-action-forms';
 
 const statusOptions = [
@@ -125,8 +126,7 @@ export default async function NewProductPage() {
           </label>
           <label className="md:col-span-2">
             <span className="text-fg text-sm font-medium">Product photo</span>
-            <input
-              type="file"
+            <PhotoInput
               name="imageFile"
               accept="image/jpeg,image/png,image/webp"
               className="text-fg mt-2 block w-full text-sm"
