@@ -48,12 +48,17 @@ export async function POST(request: Request) {
     return new Response(null, { status: 400 });
   }
 
+  // An individual card attempt can fail while the same session remains open.
+  if (event.type === 'payment_intent.payment_failed') {
+    return new Response(null, { status: 200 });
+  }
   if (transition.kind === 'cancelled') {
     const result = await cancelExpiredPayment({
       reference: transition.reference,
       provider: 'stripe',
       providerReference: transition.paymentIntentId,
       eventId: transition.eventId,
+      checkoutReference: transition.checkoutSessionId,
     });
     return new Response(null, { status: result.ok ? 200 : 400 });
   }
@@ -69,6 +74,7 @@ export async function POST(request: Request) {
     amount: transition.amount,
     currency: transition.currency,
     method: transition.method,
+    verifiedStripeCapture: transition.kind === 'paid',
   });
 
   if (!result.ok) {

@@ -7,6 +7,7 @@ import {
   faqs,
   homepageSections,
   navigationItems,
+  concerns,
   pages,
 } from '@/lib/db/schema';
 
@@ -94,4 +95,16 @@ export async function getCampaign(id: string) {
     .where(eq(campaigns.id, id))
     .limit(1);
   return rows[0] ?? null;
+}
+
+export async function listConcernImages() {
+  return db
+    .select({
+      id: concerns.id,
+      name: concerns.name,
+      imageUrl: concerns.imageUrl,
+    })
+    .from(concerns)
+    .where(eq(concerns.status, 'published'))
+    .orderBy(asc(concerns.sortOrder), asc(concerns.name));
 }

@@ -1,5 +1,6 @@
 'use server';
 
+import { createHash } from 'node:crypto';
 import { revalidatePath } from 'next/cache';
 import { redirect } from 'next/navigation';
 import { and, eq, inArray, sql } from 'drizzle-orm';
@@ -31,8 +32,20 @@ import {
   prepareProductImage,
 } from '@/lib/admin/product-image';
 import { getOrderByReference } from '@/lib/orders';
+import {
+  claimSkuCreation,
+  finishSkuCreation,
+  insertGeneratedVariant,
+  skuAuditChanges,
+  skuDatabaseConstraint,
+  skuPayloadFingerprint,
+  SkuRequestError,
+} from '@/lib/catalogue/sku';
 import { canMoveOrderTo } from '@/lib/orders/fulfilment';
-import { releaseOrderReservation } from '@/lib/checkout/cancel-payment';
+import {
+  releaseOrderReservation,
+  releasePromotionReservation,
+} from '@/lib/checkout/cancel-payment';
 import { refreshProductRating } from '@/lib/reviews';
 import { notifyRestock } from '@/lib/back-in-stock';
 import { sendMail } from '@/lib/mail';
@@ -124,21 +137,6 @@ function slugify(value: string): string {
     .replace(/-{2,}/g, '-');
 }
 
-async function uniqueSlug(base: string) {
-  const root = slugify(base) || 'product';
-  let candidate = root;
-  for (let i = 2; i < 100; i += 1) {
-    const existing = await db
-      .select({ id: products.id })
-      .from(products)
-      .where(eq(products.slug, candidate))
-      .limit(1);
-    if (!existing[0]) return candidate;
-    candidate = `${root}-${i}`;
-  }
-  return `${root}-${Date.now()}`;
-}
-
 async function productForVariant(variantId: string) {
   const rows = await db
     .select({
@@ -216,6 +214,12 @@ export async function updateProductQuick(
 
   try {
     await db.transaction(async (tx) => {
+      // Checkout locks the variant before reserving inventory.
+      await tx
+        .select({ id: productVariants.id })
+        .from(productVariants)
+        .where(eq(productVariants.id, input.variantId))
+        .for('no key update');
       if (input.stockDelta !== 0) {
         const updated = await tx
           .update(inventoryItems)
@@ -324,7 +328,8 @@ export async function bulkEditProducts(
     .from(productVariants)
     .innerJoin(products, eq(products.id, productVariants.productId))
     .leftJoin(inventoryItems, eq(inventoryItems.variantId, productVariants.id))
-    .where(inArray(productVariants.id, variantIds));
+    .where(inArray(productVariants.id, variantIds))
+    .orderBy(productVariants.id);
 
   if (rows.length !== variantIds.length) {
     return actionError('One or more selected products could not be found.');
@@ -457,10 +462,11 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
       name: z.string().trim().min(2).max(180),
       brandId: uuidSchema,
       categoryId: uuidSchema.optional().or(z.literal('')),
-      sku: z.string().trim().min(2).max(80),
+      requestToken: uuidSchema,
       variantName: z.string().trim().min(1).max(80),
       price: moneySchema,
       stock: z.coerce.number().int().min(0).max(9999),
+      preorderOnly: z.boolean(),
       status: publishStatusSchema,
       description: z.string().trim().max(4000).optional().or(z.literal('')),
       imageUrl: z.string().trim().max(500).optional().or(z.literal('')),
@@ -470,10 +476,11 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
       name: formData.get('name'),
       brandId: formData.get('brandId'),
       categoryId: formData.get('categoryId') || '',
-      sku: formData.get('sku'),
+      requestToken: formData.get('requestToken'),
       variantName: formData.get('variantName') || 'Standard',
       price: String(formData.get('price') ?? ''),
       stock: formData.get('stock') || 0,
+      preorderOnly: formData.get('preorderOnly') === 'on',
       status: formData.get('status') || 'draft',
       description: formData.get('description') ?? '',
       imageUrl: formData.get('imageUrl') ?? '',
@@ -487,83 +494,110 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
     );
   }
 
-  const input = parsed.data;
-  const [brand] = await db
-    .select({ id: brands.id })
-    .from(brands)
-    .where(eq(brands.id, input.brandId))
-    .limit(1);
-  if (!brand) return actionError('Choose a valid brand.');
-
-  if (input.categoryId) {
-    const [category] = await db
-      .select({ id: categories.id })
-      .from(categories)
-      .where(eq(categories.id, input.categoryId))
-      .limit(1);
-    if (!category) return actionError('Choose a valid category.');
-  }
-
-  const existingSku = await db
-    .select({ id: productVariants.id })
-    .from(productVariants)
-    .where(eq(productVariants.sku, input.sku))
-    .limit(1);
-  if (existingSku[0]) return actionError('That SKU already exists.');
-
-  const slug = await uniqueSlug(input.name);
-  let productId = '';
-  let image;
+  const { requestToken, ...input } = parsed.data;
+  const request = {
+    actorId: actor.id,
+    operation: 'product' as const,
+    scopeId: actor.id,
+    token: requestToken,
+  };
+  const file = formData.get('imageFile');
+  let fingerprint: string;
   try {
-    image = await prepareProductImage(formData.get('imageFile'));
-  } catch (error) {
-    return actionError(
-      error instanceof Error ? error.message : 'Image upload failed.',
-    );
+    if (file instanceof File && file.size > 8 * 1024 * 1024) {
+      return actionError('Choose an image up to 8 MB.');
+    }
+    const image =
+      file instanceof File
+        ? {
+            emptyFileName: file.size === 0 ? file.name : undefined,
+            emptyFileType: file.size === 0 ? file.type : undefined,
+            digest: createHash('sha256')
+              .update(Buffer.from(await file.arrayBuffer()))
+              .digest('hex'),
+          }
+        : file || null;
+    fingerprint = skuPayloadFingerprint({ ...input, image });
+  } catch {
+    return actionError('The image could not be read. Choose the file again.');
   }
-  const imageUrl = image?.url || input.imageUrl || null;
 
-  await db
-    .transaction(async (tx) => {
-      const [product] = await tx
-        .insert(products)
-        .values({
-          name: input.name,
-          slug,
-          brandId: input.brandId,
-          categoryId: input.categoryId || null,
-          description: input.description || null,
-          excerpt: input.description
-            ? input.description.slice(0, 220).replace(/\s+\S*$/, '')
-            : null,
-          status: input.status,
-          seoTitle: `${input.name} | Nordic Lux`,
-        })
-        .returning({ id: products.id });
-      productId = product!.id;
+  let image: Awaited<ReturnType<typeof prepareProductImage>> = null;
+  let commitStarted = false;
+  let result;
+  try {
+    result = await db.transaction(async (tx) => {
+      const previous = await claimSkuCreation(tx, request, fingerprint);
+      if (previous) return previous;
 
-      const [variant] = await tx
-        .insert(productVariants)
-        .values({
-          productId,
-          sku: input.sku,
-          name: input.variantName,
-          price: input.price,
-          status: input.status,
-          isDefault: true,
-          sortOrder: 0,
-          imageUrl,
-        })
-        .returning({ id: productVariants.id });
+      const [brand] = await tx
+        .select({ id: brands.id })
+        .from(brands)
+        .where(eq(brands.id, input.brandId))
+        .for('key share');
+      if (!brand) throw new SkuRequestError('Choose a valid brand.');
+      if (input.categoryId) {
+        const [category] = await tx
+          .select({ id: categories.id })
+          .from(categories)
+          .where(eq(categories.id, input.categoryId))
+          .for('key share');
+        if (!category) throw new SkuRequestError('Choose a valid category.');
+      }
+
+      const root = slugify(input.name) || 'product';
+      let product;
+      for (let attempt = 1; attempt <= 100 && !product; attempt++) {
+        const slug = attempt === 1 ? root : `${root}-${attempt}`;
+        [product] = await tx
+          .insert(products)
+          .values({
+            name: input.name,
+            slug,
+            brandId: input.brandId,
+            categoryId: input.categoryId || null,
+            description: input.description || null,
+            excerpt: input.description
+              ? input.description.slice(0, 220).replace(/\s+\S*$/, '')
+              : null,
+            status: input.status,
+            seoTitle: `${input.name} | Nordic Lux`,
+          })
+          .onConflictDoNothing({ target: products.slug })
+          .returning({ id: products.id, slug: products.slug });
+      }
+      if (!product)
+        throw new SkuRequestError('Choose a more specific product name.');
+      const productId = product.id;
+
+      // A replay never prepares or owns an upload.
+      try {
+        image = await prepareProductImage(file);
+      } catch (error) {
+        throw new SkuRequestError(
+          error instanceof Error ? error.message : 'Image upload failed.',
+        );
+      }
+      const imageUrl = image?.url || input.imageUrl || null;
+      const variant = await insertGeneratedVariant(tx, {
+        preorderOnly: input.preorderOnly,
+        productId,
+        name: input.variantName,
+        price: input.price,
+        status: input.status,
+        isDefault: true,
+        sortOrder: 0,
+        imageUrl,
+      });
 
       await tx.insert(inventoryItems).values({
-        variantId: variant!.id,
+        variantId: variant.id,
         onHand: input.stock,
         reserved: 0,
       });
 
       await tx.insert(inventoryMovements).values({
-        variantId: variant!.id,
+        variantId: variant.id,
         reason: 'received',
         onHandDelta: input.stock,
         reservedDelta: 0,
@@ -578,7 +612,7 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
       if (imageUrl) {
         await tx.insert(productMedia).values({
           productId,
-          variantId: variant!.id,
+          variantId: variant.id,
           kind: 'image',
           url: imageUrl,
           alt: input.imageAlt || input.name,
@@ -591,22 +625,32 @@ export async function createProduct(formData: FormData): Promise<ActionResult> {
         action: 'product.created',
         entityType: 'product',
         entityId: productId,
-        changes: { sku: { from: null, to: input.sku } },
+        changes: skuAuditChanges(productId, variant),
         tx,
       });
-    })
-    .catch(async (error) => {
-      await discardProductImage(image);
-      console.error('Could not create product', error);
-      productId = '';
+      const saved = await finishSkuCreation(tx, request, {
+        id: productId,
+        slug: product.slug,
+      });
+      commitStarted = true;
+      return saved;
     });
-
-  if (!productId)
-    return actionError(
-      'The product could not be saved. Check that the SKU is unique and try again.',
-    );
-  catalogueRevalidate(slug);
-  redirect(`/admin/products/${productId}/edit`);
+  } catch (error) {
+    // If the connection drops during COMMIT, the saved product may already
+    // reference this file. A retry can recover the committed receipt.
+    if (!commitStarted) await discardProductImage(image);
+    if (error instanceof SkuRequestError) return actionError(error.message);
+    const constraint = skuDatabaseConstraint(error);
+    if (constraint === 'sku_allocation_limit') {
+      return actionError(
+        'A free SKU could not be allocated. Contact your administrator.',
+      );
+    }
+    console.error('Could not create product', { constraint });
+    return actionError('The product could not be saved. Try submitting again.');
+  }
+  catalogueRevalidate(result.slug);
+  redirect(`/admin/products/${result.id}/edit`);
 }
 
 /**
@@ -665,6 +709,7 @@ export async function updateOrderStatus(
           id: orders.id,
           status: orders.status,
           paymentStatus: orders.paymentStatus,
+          promotionId: orders.promotionId,
         })
         .from(orders)
         .where(eq(orders.reference, reference))
@@ -690,7 +735,8 @@ export async function updateOrderStatus(
           })
           .from(orderItems)
           .where(eq(orderItems.orderId, order.id))
-          .groupBy(orderItems.variantId);
+          .groupBy(orderItems.variantId)
+          .orderBy(orderItems.variantId);
 
         for (const line of lines) {
           if (!line.variantId) continue;
@@ -770,6 +816,12 @@ export async function updateOrderStatus(
           order.id,
           `Released when order ${reference} was cancelled`,
         );
+        if (
+          order.status === 'pending_payment' &&
+          ['pending', 'failed'].includes(order.paymentStatus)
+        ) {
+          await releasePromotionReservation(tx, order.promotionId);
+        }
       }
 
       await recordAudit({

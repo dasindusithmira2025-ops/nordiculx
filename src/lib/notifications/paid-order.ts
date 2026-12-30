@@ -2,6 +2,7 @@ import 'server-only';
 import { and, eq, inArray, lt, lte, or, sql } from 'drizzle-orm';
 import { createOrderInvoicePdf } from '@/lib/invoices/order-invoice';
 import { db } from '@/lib/db';
+import { env } from '@/lib/env';
 import { notificationDeliveries } from '@/lib/db/schema';
 import { sendMail } from '@/lib/mail';
 import { orderConfirmationEmail } from '@/lib/mail/templates';
@@ -119,7 +120,7 @@ export async function dispatchPaidOrderNotifications(options?: {
     const outcomes = await Promise.all(
       batch.map(async (delivery) => {
         try {
-          if (delivery.channel !== 'email') {
+          if (delivery.channel === 'whatsapp') {
             const now = new Date();
             await db
               .update(notificationDeliveries)
@@ -138,6 +139,21 @@ export async function dispatchPaidOrderNotifications(options?: {
             throw new Error('paid order snapshot is unavailable');
           }
 
+          const messageId = `<order-${delivery.id}@thenordiclux.com>`;
+          if (delivery.channel === 'internal_email') {
+            if (!env.MAIL_INTERNAL_ORDERS_TO)
+              throw new Error('Internal order mailbox is not configured');
+            const result = await sendMail({
+              to: env.MAIL_INTERNAL_ORDERS_TO,
+              subject: `Nordic Lux order ${order.reference} confirmed`,
+              text: `Payment is confirmed for order ${order.reference}. View the order in the staff dashboard.`,
+              identity: 'order',
+              messageId,
+            });
+            await recordAttempt(delivery, result.sent, result.reason);
+            return result.sent;
+          }
+
           let invoice = invoiceCache.get(delivery.orderReference);
           if (!invoice) {
             invoice = createOrderInvoicePdf(order);
@@ -148,6 +164,8 @@ export async function dispatchPaidOrderNotifications(options?: {
 
           const result = await sendMail({
             ...orderConfirmationEmail(order),
+            identity: 'order',
+            messageId,
             attachments: [
               {
                 filename,

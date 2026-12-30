@@ -1,6 +1,6 @@
 'use server';
 
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { newsletterSubscribers } from '@/lib/db/schema';
 import { generateToken, hashToken } from '@/lib/tokens';
@@ -12,6 +12,8 @@ import {
   type ActionResult,
 } from '@/lib/validation';
 import { rateLimit } from '@/lib/rate-limit';
+import { sendMail } from '@/lib/mail';
+import { publicEnv } from '@/lib/env';
 
 /**
  * Newsletter subscription.
@@ -33,7 +35,7 @@ export async function subscribeToNewsletter(
   const parsed = newsletterSchema.safeParse({
     email: formData.get('email'),
     source: formData.get('source') ?? 'footer',
-    consent: formData.get('consent') ?? true,
+    consent: formData.get('consent'),
   });
 
   if (!parsed.success) {
@@ -43,23 +45,40 @@ export async function subscribeToNewsletter(
   const { email, source } = parsed.data;
   const token = generateToken();
 
-  await db
-    .insert(newsletterSubscribers)
-    .values({
-      email,
-      source,
-      unsubscribeTokenHash: hashToken(token),
-      consentedAt: new Date(),
-    })
-    .onConflictDoUpdate({
-      target: newsletterSubscribers.email,
-      set: {
-        // Re-subscribing clears a previous unsubscribe and re-records consent.
-        unsubscribedAt: null,
-        consentedAt: new Date(),
+  await db.transaction(async (tx) => {
+    const [subscription] = await tx
+      .insert(newsletterSubscribers)
+      .values({
+        email,
         source,
-      },
+        unsubscribeTokenHash: hashToken(token),
+        consentedAt: new Date(),
+      })
+      .onConflictDoUpdate({
+        target: newsletterSubscribers.email,
+        set: {
+          // Re-subscribing clears a previous unsubscribe and re-records consent.
+          unsubscribedAt: null,
+          consentedAt: sql`CASE WHEN ${newsletterSubscribers.unsubscribedAt} IS NULL THEN ${newsletterSubscribers.consentedAt} ELSE NOW() END`,
+          source: sql`CASE WHEN ${newsletterSubscribers.unsubscribedAt} IS NULL THEN ${newsletterSubscribers.source} ELSE ${source} END`,
+        },
+      })
+      .returning({ id: newsletterSubscribers.id });
+
+    const unsubscribe = new URL('/newsletter/unsubscribe', publicEnv.appUrl);
+    unsubscribe.searchParams.set('token', token);
+    const delivery = await sendMail({
+      to: email,
+      subject: 'Your Nordic Lux newsletter preferences',
+      text: `You requested the Nordic Lux newsletter. To stop receiving it, confirm your unsubscribe request here:\n\n${unsubscribe.href}`,
     });
+    if (delivery.sent && subscription) {
+      await tx
+        .update(newsletterSubscribers)
+        .set({ unsubscribeTokenHash: hashToken(token) })
+        .where(eq(newsletterSubscribers.id, subscription.id));
+    }
+  });
 
   return actionOk();
 }
@@ -68,11 +87,14 @@ export async function subscribeToNewsletter(
 export async function unsubscribeFromNewsletter(
   token: string,
 ): Promise<ActionResult> {
-  if (!token) return actionError('This unsubscribe link is not valid.');
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token))
+    return actionError('This unsubscribe link is not valid.');
 
   const result = await db
     .update(newsletterSubscribers)
-    .set({ unsubscribedAt: new Date() })
+    .set({
+      unsubscribedAt: sql`COALESCE(${newsletterSubscribers.unsubscribedAt}, NOW())`,
+    })
     .where(eq(newsletterSubscribers.unsubscribeTokenHash, hashToken(token)))
     .returning({ id: newsletterSubscribers.id });
 
@@ -80,4 +102,16 @@ export async function unsubscribeFromNewsletter(
     return actionError('This unsubscribe link is not valid or has expired.');
   }
   return actionOk();
+}
+
+export async function confirmNewsletterUnsubscribe(
+  _previous: ActionResult | null,
+  data: FormData,
+): Promise<ActionResult> {
+  const limit = await rateLimit('newsletter-unsubscribe', {
+    limit: 20,
+    windowSeconds: 300,
+  });
+  if (!limit.allowed) return actionError('Please try again in a few minutes.');
+  return unsubscribeFromNewsletter(String(data.get('token') ?? ''));
 }

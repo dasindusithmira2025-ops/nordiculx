@@ -1,5 +1,5 @@
 import 'server-only';
-import { and, eq, inArray, lt, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db, type Transaction } from '@/lib/db';
 import {
   inventoryItems,
@@ -29,7 +29,8 @@ export async function releaseOrderReservation(
     })
     .from(orderItems)
     .where(eq(orderItems.orderId, orderId))
-    .groupBy(orderItems.variantId);
+    .groupBy(orderItems.variantId)
+    .orderBy(orderItems.variantId);
 
   for (const line of lines) {
     if (!line.variantId) continue;
@@ -69,131 +70,180 @@ export async function releaseOrderReservation(
   }
 }
 
-/**
- * Cancels an expired provider checkout and releases its reservation once.
- * A browser cancel redirect never calls this: only a signed provider event can
- * prove that the hosted payment session can no longer complete.
- */
+/** Call after winning the order-state transition that ends an unpaid reservation. */
+export async function releasePromotionReservation(
+  tx: Transaction,
+  promotionId: string | null,
+) {
+  if (!promotionId) return;
+  await tx
+    .update(promotions)
+    .set({ usageCount: sql`GREATEST(${promotions.usageCount} - 1, 0)` })
+    .where(eq(promotions.id, promotionId));
+}
+
+type ReservationOrder = {
+  id: string;
+  reference: string;
+  promotionId: string | null;
+};
+
+/** The caller holds the order lock and has checked that it is still unpaid. */
+export async function endUnpaidReservation(
+  tx: Transaction,
+  order: ReservationOrder,
+  reason:
+    | 'checkout_session_expired'
+    | 'payment_failed'
+    | 'payment_start_failed'
+    | 'legacy_reservation_reconciled',
+  reviewRef?: string,
+) {
+  await releaseOrderReservation(
+    tx,
+    order.id,
+    `Released ${order.reference}: ${reason}${reviewRef ? ` (${reviewRef})` : ''}`,
+  );
+  await releasePromotionReservation(tx, order.promotionId);
+  await tx
+    .update(orders)
+    .set({
+      status: 'cancelled',
+      paymentStatus: 'failed',
+      cancelledAt: new Date(),
+      updatedAt: new Date(),
+    })
+    .where(eq(orders.id, order.id));
+  await tx
+    .update(payments)
+    .set({
+      status: 'failed',
+      failureReason: reason,
+      updatedAt: new Date(),
+    })
+    .where(eq(payments.orderId, order.id));
+  await tx.insert(trackingEvents).values({
+    orderId: order.id,
+    status: 'cancelled',
+    message:
+      reason === 'checkout_session_expired'
+        ? 'Payment window expired and the reserved items were released.'
+        : 'Payment did not complete and the reserved items were released.',
+    source: 'system',
+  });
+}
+
 export async function cancelExpiredPayment(input: {
   reference: string;
   provider: string;
   providerReference: string | null;
   eventId: string;
+  checkoutReference?: string | null;
+  requireElapsedDeadline?: boolean;
+  legacyReview?: { evidence: string; createdBefore: Date };
 }) {
   return db.transaction(async (tx) => {
-    const rows = await tx
+    const [order] = await tx
       .select({
         id: orders.id,
+        reference: orders.reference,
         status: orders.status,
         paymentStatus: orders.paymentStatus,
         promotionId: orders.promotionId,
+        provider: payments.provider,
+        providerPayload: payments.providerPayload,
+        expiresAt: orders.reservationExpiresAt,
+        createdAt: orders.createdAt,
+        capturedAt: payments.capturedAt,
+        paymentRowStatus: payments.status,
       })
       .from(orders)
+      .innerJoin(payments, eq(payments.orderId, orders.id))
       .where(eq(orders.reference, input.reference))
-      .for('update')
-      .limit(1);
-    const order = rows[0];
+      .for('update', { of: orders });
+
     if (!order) return { ok: false as const, reason: 'not_found' as const };
     if (
-      order.status === 'cancelled' ||
-      order.paymentStatus === 'paid' ||
-      order.paymentStatus === 'refunded'
+      order.status !== 'pending_payment' ||
+      !['pending', 'failed'].includes(order.paymentStatus)
     ) {
       return { ok: true as const, orderId: order.id, changed: false };
     }
-
-    const changed = await tx
-      .update(orders)
-      .set({
-        status: 'cancelled',
-        paymentStatus: 'failed',
-        cancelledAt: new Date(),
-        updatedAt: new Date(),
-      })
-      .where(and(eq(orders.id, order.id), eq(orders.status, 'pending_payment')))
-      .returning({ id: orders.id });
-    if (!changed[0]) {
-      return { ok: true as const, orderId: order.id, changed: false };
+    if (
+      (order.provider !== input.provider && order.provider !== 'pending') ||
+      (input.checkoutReference &&
+        order.providerPayload?.checkoutSessionId &&
+        input.checkoutReference !== order.providerPayload.checkoutSessionId)
+    ) {
+      return { ok: false as const, reason: 'provider_mismatch' as const };
+    }
+    if (input.legacyReview) {
+      if (
+        order.provider !== input.provider ||
+        order.expiresAt ||
+        order.capturedAt ||
+        order.createdAt > input.legacyReview.createdBefore ||
+        !['pending', 'failed'].includes(order.paymentRowStatus)
+      ) {
+        return {
+          ok: false as const,
+          reason: 'legacy_review_mismatch' as const,
+        };
+      }
+      const [check] = await tx.execute<{ valid: boolean }>(sql`
+        WITH lines AS (
+          SELECT variant_id, SUM(quantity) AS quantity FROM order_items
+          WHERE order_id = ${order.id} GROUP BY variant_id
+        ), movements AS (
+          SELECT variant_id, SUM(reserved_delta) AS quantity FROM inventory_movements
+          WHERE reference_type = 'order' AND reference_id = ${order.id}
+          GROUP BY variant_id HAVING SUM(reserved_delta) <> 0
+        )
+        SELECT EXISTS (SELECT 1 FROM lines) AND NOT EXISTS (
+          SELECT 1 FROM lines FULL JOIN movements USING (variant_id)
+          WHERE variant_id IS NULL OR lines.quantity IS DISTINCT FROM movements.quantity
+        ) AS valid
+      `);
+      if (!check?.valid)
+        return {
+          ok: false as const,
+          reason: 'legacy_ledger_mismatch' as const,
+        };
+    }
+    if (input.requireElapsedDeadline) {
+      const [elapsed] = await tx
+        .select({ id: orders.id })
+        .from(orders)
+        .where(
+          and(
+            eq(orders.id, order.id),
+            sql`${orders.reservationExpiresAt} <= clock_timestamp()`,
+          ),
+        );
+      if (!elapsed)
+        return { ok: true as const, orderId: order.id, changed: false };
     }
 
-    await releaseOrderReservation(
-      tx,
-      order.id,
-      `Released after payment session expired for ${input.reference}`,
-    );
-
-    // An order nobody paid for did not use the code; give the redemption back
-    // so a limited code still works when the customer tries again.
-    if (order.promotionId) {
+    const reason = input.legacyReview
+      ? 'legacy_reservation_reconciled'
+      : input.eventId === 'payment-start-failed'
+        ? 'payment_start_failed'
+        : 'checkout_session_expired';
+    await endUnpaidReservation(tx, order, reason, input.legacyReview?.evidence);
+    // Keep captured payment identifiers and session data available for review.
+    if (!input.requireElapsedDeadline && !input.legacyReview) {
       await tx
-        .update(promotions)
-        .set({ usageCount: sql`GREATEST(${promotions.usageCount} - 1, 0)` })
-        .where(eq(promotions.id, order.promotionId));
+        .update(payments)
+        .set({
+          provider: input.provider,
+          providerReference: input.providerReference ?? undefined,
+          providerPayload: {
+            ...order.providerPayload,
+            lastEventId: input.eventId,
+          },
+        })
+        .where(eq(payments.orderId, order.id));
     }
-
-    const paymentRows = await tx
-      .select({ payload: payments.providerPayload })
-      .from(payments)
-      .where(eq(payments.orderId, order.id))
-      .limit(1);
-    await tx
-      .update(payments)
-      .set({
-        provider: input.provider,
-        providerReference: input.providerReference,
-        status: 'failed',
-        failureReason: 'checkout_session_expired',
-        providerPayload: {
-          ...(paymentRows[0]?.payload ?? {}),
-          lastEventId: input.eventId,
-        },
-        updatedAt: new Date(),
-      })
-      .where(eq(payments.orderId, order.id));
-
-    await tx.insert(trackingEvents).values({
-      orderId: order.id,
-      status: 'cancelled',
-      message: 'Payment window expired and the reserved items were released.',
-      source: 'system',
-    });
     return { ok: true as const, orderId: order.id, changed: true };
   });
-}
-
-/**
- * How long an unpaid order may hold stock when no provider event will ever
- * close it: PayHere sends nothing for an abandoned payment page, and an order
- * whose provider call failed never reached a provider at all. Stripe closes its
- * own sessions through `checkout.session.expired`, so it is left to that.
- */
-export const UNPAID_ORDER_TTL_MINUTES = 120;
-
-/** Cancels stale unpaid orders and releases their stock. Run from the cron. */
-export async function expireStaleUnpaidOrders(limit = 50) {
-  const cutoff = new Date(Date.now() - UNPAID_ORDER_TTL_MINUTES * 60 * 1000);
-  const stale = await db
-    .select({ reference: orders.reference, provider: payments.provider })
-    .from(orders)
-    .innerJoin(payments, eq(payments.orderId, orders.id))
-    .where(
-      and(
-        eq(orders.status, 'pending_payment'),
-        inArray(payments.provider, ['payhere', 'pending']),
-        lt(orders.createdAt, cutoff),
-      ),
-    )
-    .limit(limit);
-
-  let cancelled = 0;
-  for (const order of stale) {
-    const result = await cancelExpiredPayment({
-      reference: order.reference,
-      provider: order.provider,
-      providerReference: null,
-      eventId: 'unpaid-order-expiry',
-    });
-    if (result.ok && result.changed) cancelled += 1;
-  }
-  return { cancelled };
 }

@@ -1,4 +1,5 @@
 import 'server-only';
+import { storefrontSellableStock } from '@/lib/checkout/stock';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { wishlistItems } from '@/lib/db/schema';
@@ -41,7 +42,7 @@ export async function getWishlist(userId: string): Promise<WishlistEntry[]> {
         WHERE m.product_id = p.id ORDER BY m.sort_order LIMIT 1) AS image_url,
       v.min_price::int AS price,
       v.min_sale_price::int AS sale_price,
-      (v.available > 0 OR v.allow_backorder) AS in_stock,
+      (v.available > 0) AS in_stock,
       v.default_variant_id
     FROM wishlist_items w
     JOIN products p ON p.id = w.product_id
@@ -49,8 +50,7 @@ export async function getWishlist(userId: string): Promise<WishlistEntry[]> {
     LEFT JOIN LATERAL (
       SELECT MIN(pv.price) AS min_price,
              MIN(pv.sale_price) AS min_sale_price,
-             COALESCE(SUM(GREATEST(COALESCE(i.on_hand,0) - COALESCE(i.reserved,0),0)),0) AS available,
-             BOOL_OR(COALESCE(i.allow_backorder,false)) AS allow_backorder,
+             COALESCE(SUM(CASE WHEN pv.preorder_only THEN 0 ELSE ${storefrontSellableStock} END),0) AS available,
              (ARRAY_AGG(pv.id ORDER BY pv.is_default DESC, pv.sort_order))[1] AS default_variant_id
         FROM product_variants pv
         LEFT JOIN inventory_items i ON i.variant_id = pv.id

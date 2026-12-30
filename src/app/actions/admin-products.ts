@@ -24,6 +24,16 @@ import {
 import { requireStaff } from '@/lib/auth';
 import { recordAudit } from '@/lib/admin/audit';
 import {
+  claimSkuCreation,
+  finishSkuCreation,
+  insertGeneratedVariant,
+  lockSkuProduct,
+  skuAuditChanges,
+  skuDatabaseConstraint,
+  skuPayloadFingerprint,
+  SkuRequestError,
+} from '@/lib/catalogue/sku';
+import {
   discardProductImage,
   prepareProductImage,
 } from '@/lib/admin/product-image';
@@ -377,7 +387,6 @@ const variantSchema = z.object({
   productId: uuidSchema,
   /** Empty when adding. */
   id: z.union([uuidSchema, z.literal('')]),
-  sku: z.string().trim().min(2, 'Enter a SKU.').max(80),
   name: z.string().trim().min(1, 'Enter a variant name.').max(80),
   optionLabel: optionalText(80),
   price: moneySchema,
@@ -392,18 +401,17 @@ const variantSchema = z.object({
   sortOrder: z.coerce.number().int().min(0).max(999),
   onHand: z.coerce.number().int().min(0).max(999_999),
   lowStockThreshold: z.coerce.number().int().min(0).max(9999),
-  allowBackorder: z.boolean(),
+  preorderOnly: z.boolean(),
 });
 
 export async function saveProductVariant(
   formData: FormData,
-): Promise<ActionResult> {
+): Promise<ActionResult<{ id: string }>> {
   const actor = await requireStaff('products.manage');
 
   const parsed = variantSchema.safeParse({
     productId: formData.get('productId'),
     id: formData.get('id') ?? '',
-    sku: formData.get('sku'),
     name: formData.get('name'),
     optionLabel: formData.get('optionLabel') ?? '',
     price: String(formData.get('price') ?? ''),
@@ -418,7 +426,7 @@ export async function saveProductVariant(
     sortOrder: formData.get('sortOrder') || 0,
     onHand: formData.get('onHand') || 0,
     lowStockThreshold: formData.get('lowStockThreshold') || 5,
-    allowBackorder: formData.get('allowBackorder') === 'on',
+    preorderOnly: formData.get('preorderOnly') === 'on',
   });
 
   if (!parsed.success) {
@@ -435,53 +443,62 @@ export async function saveProductVariant(
     });
   }
 
-  const product = await loadProduct(input.productId);
-  if (!product) return actionError('Product not found.');
-
-  const skuClash = await db
-    .select({ id: productVariants.id })
-    .from(productVariants)
-    .where(
-      input.id
-        ? and(
-            eq(productVariants.sku, input.sku),
-            ne(productVariants.id, input.id),
-          )
-        : eq(productVariants.sku, input.sku),
-    )
-    .limit(1);
-  if (skuClash[0]) {
-    return actionError('That SKU is already in use.', {
-      sku: 'Another variant already uses this SKU.',
-    });
+  const token = uuidSchema.safeParse(formData.get('requestToken'));
+  if (!input.id && !token.success) {
+    return actionError('Reload the editor before adding a variant.');
   }
+  const request =
+    !input.id && token.success
+      ? {
+          actorId: actor.id,
+          operation: 'variant' as const,
+          scopeId: input.productId,
+          token: token.data,
+        }
+      : null;
 
   let restockedVariantId: string | null = null;
+  let result;
 
   try {
-    await db.transaction(async (tx) => {
+    result = await db.transaction(async (tx) => {
+      if (request) {
+        const previous = await claimSkuCreation(
+          tx,
+          request,
+          skuPayloadFingerprint(input),
+        );
+        if (previous) return previous;
+      }
+      const product = await lockSkuProduct(tx, input.productId);
       let variantId = input.id;
+      let created:
+        Awaited<ReturnType<typeof insertGeneratedVariant>> | undefined;
+      let previousPrice: number | null = null;
 
       if (variantId) {
         const owned = await tx
-          .select({ id: productVariants.id })
+          .select({ price: productVariants.price })
           .from(productVariants)
           .where(
             and(
               eq(productVariants.id, variantId),
               eq(productVariants.productId, input.productId),
+              sql`${productVariants.deletedAt} IS NULL`,
             ),
           )
           .limit(1);
         // Without this the productId in the form would be advisory and a
         // crafted request could edit any variant in the catalogue.
         if (!owned[0])
-          throw new Error('That variant belongs to another product.');
+          throw new SkuRequestError(
+            'That variant is unavailable for this product.',
+          );
+        previousPrice = owned[0].price;
 
         await tx
           .update(productVariants)
           .set({
-            sku: input.sku,
             name: input.name,
             optionLabel: input.optionLabel,
             price: input.price,
@@ -492,30 +509,28 @@ export async function saveProductVariant(
             barcode: input.barcode,
             imageUrl: input.imageUrl,
             status: input.status,
+            preorderOnly: input.preorderOnly,
             sortOrder: input.sortOrder,
             updatedAt: new Date(),
           })
           .where(eq(productVariants.id, variantId));
       } else {
-        const [created] = await tx
-          .insert(productVariants)
-          .values({
-            productId: input.productId,
-            sku: input.sku,
-            name: input.name,
-            optionLabel: input.optionLabel,
-            price: input.price,
-            salePrice: input.salePrice,
-            compareAtPrice: input.compareAtPrice,
-            weightGrams: input.weightGrams,
-            volumeMl: input.volumeMl,
-            barcode: input.barcode,
-            imageUrl: input.imageUrl,
-            status: input.status,
-            sortOrder: input.sortOrder,
-          })
-          .returning({ id: productVariants.id });
-        variantId = created!.id;
+        created = await insertGeneratedVariant(tx, {
+          productId: input.productId,
+          name: input.name,
+          optionLabel: input.optionLabel,
+          price: input.price,
+          salePrice: input.salePrice,
+          compareAtPrice: input.compareAtPrice,
+          weightGrams: input.weightGrams,
+          volumeMl: input.volumeMl,
+          barcode: input.barcode,
+          imageUrl: input.imageUrl,
+          status: input.status,
+          preorderOnly: input.preorderOnly,
+          sortOrder: input.sortOrder,
+        });
+        variantId = created.id;
         await tx
           .insert(inventoryItems)
           .values({ variantId, onHand: 0, reserved: 0 });
@@ -542,14 +557,14 @@ export async function saveProductVariant(
         })
         .from(inventoryItems)
         .where(eq(inventoryItems.variantId, variantId))
-        .limit(1);
+        .for('update');
 
       const currentOnHand = inventory?.onHand ?? 0;
       const reserved = inventory?.reserved ?? 0;
       const delta = input.onHand - currentOnHand;
 
-      if (input.onHand < reserved) {
-        throw new Error(
+      if (input.onHand < reserved && input.onHand < currentOnHand) {
+        throw new SkuRequestError(
           `${reserved} unit(s) are reserved by open orders — stock cannot go below that.`,
         );
       }
@@ -559,7 +574,7 @@ export async function saveProductVariant(
         .set({
           onHand: input.onHand,
           lowStockThreshold: input.lowStockThreshold,
-          allowBackorder: input.allowBackorder,
+          allowBackorder: false,
           lastCountedAt: delta !== 0 ? new Date() : undefined,
           updatedAt: new Date(),
         })
@@ -594,25 +609,37 @@ export async function saveProductVariant(
         entityType: 'product_variant',
         entityId: variantId,
         changes: {
-          sku: { from: null, to: input.sku },
-          price: { from: null, to: input.price },
-          onHand: { from: currentOnHand, to: input.onHand },
+          ...(created ? skuAuditChanges(input.productId, created) : {}),
+          ...(previousPrice !== input.price
+            ? { price: { from: previousPrice, to: input.price } }
+            : {}),
+          ...(delta !== 0
+            ? { onHand: { from: currentOnHand, to: input.onHand } }
+            : {}),
         },
         tx,
       });
+      const saved = { id: variantId, slug: product.slug };
+      return request ? finishSkuCreation(tx, request, saved) : saved;
     });
   } catch (error) {
-    return actionError(
-      error instanceof Error ? error.message : 'Could not save the variant.',
-    );
+    if (error instanceof SkuRequestError) return actionError(error.message);
+    const constraint = skuDatabaseConstraint(error);
+    if (constraint === 'sku_allocation_limit') {
+      return actionError(
+        'A free SKU could not be allocated. Contact your administrator.',
+      );
+    }
+    console.error('Could not save product variant', { constraint });
+    return actionError('The variant could not be saved. Try submitting again.');
   }
 
   // Outside the transaction: a rolled-back restock that had already emailed
   // everybody waiting cannot be taken back.
   if (restockedVariantId) await notifyRestock(restockedVariantId);
 
-  catalogueRevalidate(product.slug, input.productId);
-  return actionOk();
+  catalogueRevalidate(result.slug, input.productId);
+  return actionOk({ id: result.id });
 }
 
 export async function deleteProductVariant(
@@ -628,69 +655,60 @@ export async function deleteProductVariant(
     return actionError('Invalid variant.');
   }
 
-  const product = await loadProduct(productId);
-  if (!product) return actionError('Product not found.');
+  let slug: string;
+  try {
+    slug = await db.transaction(async (tx) => {
+      const product = await lockSkuProduct(tx, productId);
+      const active = await tx
+        .select({
+          id: productVariants.id,
+          isDefault: productVariants.isDefault,
+        })
+        .from(productVariants)
+        .where(
+          and(
+            eq(productVariants.productId, productId),
+            sql`${productVariants.deletedAt} IS NULL`,
+          ),
+        )
+        .orderBy(productVariants.sortOrder, productVariants.id);
+      if (!active.some((variant) => variant.id === id)) {
+        throw new SkuRequestError('Variant not found.');
+      }
+      const remaining = active.filter((variant) => variant.id !== id);
+      if (remaining.length === 0)
+        throw new SkuRequestError('A product needs at least one variant.');
 
-  const siblings = await db
-    .select({ id: productVariants.id })
-    .from(productVariants)
-    .where(
-      and(
-        eq(productVariants.productId, productId),
-        sql`${productVariants.deletedAt} IS NULL`,
-      ),
-    );
-  if (siblings.length <= 1) {
-    return actionError(
-      'A product needs at least one variant — its price lives there.',
-    );
-  }
-
-  // Soft delete. Order lines reference variants for reporting, and a hard
-  // delete would either fail the foreign key or null out somebody's history.
-  await db.transaction(async (tx) => {
-    await tx
-      .update(productVariants)
-      .set({ deletedAt: new Date(), isDefault: false, updatedAt: new Date() })
-      .where(
-        and(
-          eq(productVariants.id, id),
-          eq(productVariants.productId, productId),
-        ),
-      );
-
-    const [remaining] = await tx
-      .select({ id: productVariants.id })
-      .from(productVariants)
-      .where(
-        and(
-          eq(productVariants.productId, productId),
-          sql`${productVariants.deletedAt} IS NULL`,
-        ),
-      )
-      .orderBy(productVariants.sortOrder)
-      .limit(1);
-
-    // Retiring the default would otherwise leave the product with none, and
-    // the quick-add button on the storefront would stop working.
-    if (remaining) {
+      const deletedAt = new Date();
       await tx
         .update(productVariants)
-        .set({ isDefault: true })
-        .where(eq(productVariants.id, remaining.id));
-    }
-
-    await recordAudit({
-      actor,
-      action: 'product_variant.deleted',
-      entityType: 'product_variant',
-      entityId: id,
-      changes: { deletedAt: { from: null, to: 'now' } },
-      tx,
+        .set({ deletedAt, isDefault: false, updatedAt: deletedAt })
+        .where(eq(productVariants.id, id));
+      if (!remaining.some((variant) => variant.isDefault)) {
+        await tx
+          .update(productVariants)
+          .set({ isDefault: true })
+          .where(eq(productVariants.id, remaining[0]!.id));
+      }
+      await recordAudit({
+        actor,
+        action: 'product_variant.deleted',
+        entityType: 'product_variant',
+        entityId: id,
+        changes: { deletedAt: { from: null, to: deletedAt.toISOString() } },
+        tx,
+      });
+      return product.slug;
     });
-  });
+  } catch (error) {
+    if (error instanceof SkuRequestError) return actionError(error.message);
+    console.error('Could not retire product variant', {
+      constraint: skuDatabaseConstraint(error),
+    });
+    return actionError('The variant could not be retired. Try again.');
+  }
 
-  catalogueRevalidate(product.slug, productId);
+  catalogueRevalidate(slug, productId);
   return actionOk();
 }
 

@@ -1,33 +1,23 @@
+import './use-isolated-database';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-let available = false;
 let database: typeof import('@/lib/db').db;
 let connection: typeof import('@/lib/db').sql;
 let schema: typeof import('@/lib/db/schema');
 let reset: typeof import('@/lib/auth/password-reset');
 
 beforeAll(async () => {
-  try {
-    const dbModule = await import('@/lib/db');
-    database = dbModule.db;
-    connection = dbModule.sql;
-    await database.execute((await import('drizzle-orm')).sql`SELECT 1`);
-    schema = await import('@/lib/db/schema');
-    reset = await import('@/lib/auth/password-reset');
-    available = true;
-  } catch {
-    available = false;
-  }
+  const dbModule = await import('@/lib/db');
+  database = dbModule.db;
+  connection = dbModule.sql;
+  await database.execute((await import('drizzle-orm')).sql`SELECT 1`);
+  schema = await import('@/lib/db/schema');
+  reset = await import('@/lib/auth/password-reset');
 });
 
 describe('password reset tokens', () => {
   it('are single-use, and a newer link revokes an older one', async () => {
-    if (!available) {
-      console.warn('skipped (no database): password reset tokens');
-      return;
-    }
-
     const { eq } = await import('drizzle-orm');
     const email = `reset-${randomUUID()}@example.test`;
     const [user] = await database
@@ -69,5 +59,5 @@ describe('password reset tokens', () => {
 });
 
 afterAll(async () => {
-  if (available && connection) await connection.end();
+  if (connection) await connection.end();
 });

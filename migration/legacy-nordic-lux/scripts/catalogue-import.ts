@@ -45,6 +45,7 @@ import {
   resolveIngredients,
 } from './import';
 import type { MappedProduct } from './map';
+import { loadPriceApprovals } from './price-approvals';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPORTS = resolve(HERE, '../reports');
@@ -77,7 +78,14 @@ const CATEGORY_SPECS: Record<
   Cleansers: { slug: 'cleansers', name: 'Cleansers', parent: 'skincare' },
   Sunscreen: { slug: 'sun-care', name: 'Sun Care', parent: 'skincare' },
   'Body Care': { slug: 'body-care', name: 'Body Care', parent: null },
-  'Hair Care': { slug: 'hair-treatments', name: 'Hair Care', parent: null },
+  Body: { slug: 'body', name: 'Body', parent: null },
+  Hair: { slug: 'hair', name: 'Hair', parent: 'body' },
+  'Hair Care': {
+    slug: 'hair-treatments',
+    name: 'Hair Treatments',
+    parent: 'hair',
+  },
+  Shampoo: { slug: 'shampoo', name: 'Shampoo & Conditioner', parent: 'hair' },
   Treatments: { slug: 'treatments', name: 'Treatments', parent: 'skincare' },
   'Eye Care': { slug: 'eye-care', name: 'Eye Care', parent: 'skincare' },
   Toners: { slug: 'toners', name: 'Toners', parent: 'skincare' },
@@ -105,8 +113,19 @@ const ORIGIN_COUNTRY: Record<string, string> = {
   Revuele: 'Bulgaria',
 };
 
+function targetCategory(product: PlannedProduct) {
+  if (
+    product.category === 'Hair Care' &&
+    /\b(?:shampoo|conditioner)\b/i.test(product.name) &&
+    !/\b(?:mask|treatment|[23]-in-1)\b/i.test(product.name)
+  ) {
+    return CATEGORY_SPECS.Shampoo;
+  }
+  return CATEGORY_SPECS[product.category];
+}
+
 export function toMapped(p: PlannedProduct): MappedProduct {
-  const spec = CATEGORY_SPECS[p.category];
+  const spec = targetCategory(p);
   return {
     legacySku: p.sku,
     legacyId: p.sku,
@@ -182,13 +201,17 @@ type Mismatch = {
   actual: string;
 };
 
-async function verify(plan: PlannedProduct[]) {
+async function verify(
+  plan: PlannedProduct[],
+  approved: Map<string, MappedProduct['variant']>,
+) {
   const skus = plan.map((p) => p.sku);
   const rows = await db
     .select({
       sku: s.productVariants.sku,
       variantName: s.productVariants.name,
       price: s.productVariants.price,
+      salePrice: s.productVariants.salePrice,
       volumeMl: s.productVariants.volumeMl,
       productId: s.products.id,
       name: s.products.name,
@@ -245,9 +268,11 @@ async function verify(plan: PlannedProduct[]) {
     check('name', p.name, row.name);
     check('slug', p.slug, row.slug);
     check('brand', p.brand, row.brand);
-    check('category', CATEGORY_SPECS[p.category]?.slug ?? '', row.categorySlug);
+    check('category', targetCategory(p)?.slug ?? '', row.categorySlug);
     check('variant', p.variantName, row.variantName);
-    check('price', p.priceMinor, row.price);
+    const approvedVariant = approved.get(p.sku);
+    check('price', approvedVariant?.price ?? p.priceMinor, row.price);
+    check('sale price', approvedVariant?.salePrice ?? null, row.salePrice);
     check('status', p.status, row.status);
     check('stock', p.stock, row.onHand);
 
@@ -498,7 +523,17 @@ async function main() {
   const mapped = plan.map(toMapped);
 
   if (VERIFY_ONLY) {
-    const result = await verify(plan);
+    const approved = [...args].some((arg) =>
+      arg.startsWith('--price-approvals='),
+    )
+      ? loadPriceApprovals(mapped, [...args])
+      : [];
+    const result = await verify(
+      plan,
+      new Map(
+        approved.map((product) => [product.variant.sku, product.variant]),
+      ),
+    );
     writeComparison(plan, result);
     console.warn(
       [
@@ -556,7 +591,8 @@ async function main() {
     return;
   }
 
-  const stats = await db.transaction((tx) => importCatalogue(tx, mapped));
+  const approved = loadPriceApprovals(mapped, process.argv.slice(2));
+  const stats = await db.transaction((tx) => importCatalogue(tx, approved));
 
   console.warn(
     [

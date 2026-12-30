@@ -48,7 +48,7 @@ function toList(value: string | string[] | undefined): string[] {
   ];
 }
 
-/** Dollars in the URL, cents in the database — the boundary is here. */
+/** Major currency units in the URL, minor units in the database — the boundary is here. */
 function toCents(value: string | string[] | undefined): number | undefined {
   const raw = Array.isArray(value) ? value[0] : value;
   if (!raw) return undefined;
@@ -89,9 +89,13 @@ export function parseListing(
     ? (sortParam as ProductSort)
     : 'featured';
 
-  const pageRaw = Number(first(searchParams.page) ?? '1');
+  const pageParam = first(searchParams.page);
   const page =
-    Number.isFinite(pageRaw) && pageRaw >= 1 ? Math.floor(pageRaw) : 1;
+    pageParam &&
+    /^[1-9]\d*$/.test(pageParam) &&
+    Number.isSafeInteger(Number(pageParam))
+      ? Number(pageParam)
+      : 1;
 
   const minPrice = toCents(searchParams.min);
   const maxPrice = toCents(searchParams.max);

@@ -1,5 +1,9 @@
+'use client';
+
+import { useState } from 'react';
 import Image from 'next/image';
 import { cn } from '@/lib/cn';
+import { validProductImageSource } from '@/lib/product-image-source';
 
 /**
  * The product-media stage.
@@ -27,17 +31,7 @@ import { cn } from '@/lib/cn';
  * `scripts/normalize-product-media.ts`. This component is the other half of
  * that contract: a fixed stage for an asset with a known safe area.
  */
-export function ProductMedia({
-  src,
-  alt,
-  hoverSrc,
-  sizes,
-  priority = false,
-  loading,
-  className,
-  imageClassName,
-  children,
-}: {
+type ProductMediaProps = {
   src: string | null | undefined;
   alt: string;
   /** Second shot, cross-faded in on hover of the enclosing `group`. */
@@ -50,50 +44,87 @@ export function ProductMedia({
   imageClassName?: string;
   /** Badges and controls positioned over the stage. */
   children?: React.ReactNode;
-}) {
-  // A block-level <span>, not a <div>: the stage is rendered inside a <button>
-  // in the gallery thumbnail strip and inside <a> elsewhere, and only phrasing
-  // content is valid in a button.
+};
+
+export function ProductMedia(props: ProductMediaProps) {
+  return (
+    <MediaFrame key={JSON.stringify([props.src, props.hoverSrc])} {...props} />
+  );
+}
+
+function MediaFrame({
+  src,
+  alt,
+  hoverSrc,
+  sizes,
+  priority = false,
+  loading,
+  className,
+  imageClassName,
+  children,
+}: ProductMediaProps) {
+  const primary = validProductImageSource(src);
+  const hover = validProductImageSource(hoverSrc);
+  const [state, setState] = useState<'loading' | 'loaded' | 'error'>('loading');
+  const [hoverRequested, setHoverRequested] = useState(false);
+  const [hoverReady, setHoverReady] = useState(false);
+  const missing = !primary || state === 'error';
+
   return (
     <span
       className={cn(
-        'bg-surface-sunken relative block aspect-3/4 overflow-hidden',
+        'group/media bg-surface-sunken relative block aspect-3/4 overflow-hidden',
         className,
       )}
+      onPointerEnter={(event) => {
+        if (event.pointerType === 'mouse' && hover !== primary)
+          setHoverRequested(true);
+      }}
     >
-      {src ? (
-        <Image
-          src={src}
-          alt={alt}
-          fill
-          sizes={sizes}
-          priority={priority}
-          {...(loading && !priority ? { loading } : {})}
-          className={cn(
-            'object-contain object-center p-[3%]',
-            hoverSrc &&
-              'duration-editorial ease-standard transition-opacity group-hover:opacity-0',
-            imageClassName,
-          )}
+      {!missing && state === 'loading' ? (
+        <span
+          aria-hidden
+          className="bg-surface-raised absolute inset-0 animate-pulse motion-reduce:animate-none"
         />
-      ) : (
+      ) : null}
+      {missing ? (
         <span className="text-fg-subtle absolute inset-0 grid place-items-center text-xs">
           No image
         </span>
-      )}
-
-      {hoverSrc ? (
+      ) : (
         <Image
-          src={hoverSrc}
+          src={primary}
+          alt={alt}
+          fill
+          sizes={sizes}
+          preload={priority}
+          loading={priority ? undefined : (loading ?? 'lazy')}
+          onLoad={() => setState('loaded')}
+          onError={() => setState('error')}
+          className={cn(
+            'object-contain object-center p-[3%]',
+            imageClassName,
+            state === 'loading' && 'opacity-0',
+            hoverReady &&
+              'group-hover/media:opacity-0 motion-safe:transition-opacity',
+          )}
+        />
+      )}
+      {!missing && hover && hoverRequested ? (
+        <Image
+          src={hover}
           alt=""
           aria-hidden
           fill
           sizes={sizes}
-          loading="lazy"
-          className="duration-editorial ease-standard -z-0 object-contain object-center p-[3%] opacity-0 transition-opacity group-hover:opacity-100"
+          onLoad={() => setHoverReady(true)}
+          onError={() => setHoverReady(false)}
+          className={cn(
+            'object-contain object-center p-[3%] opacity-0 motion-safe:transition-opacity',
+            hoverReady && 'group-hover/media:opacity-100',
+          )}
         />
       ) : null}
-
       {children}
     </span>
   );

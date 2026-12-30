@@ -1,11 +1,12 @@
 'use server';
 
+import { storefrontSellableStock } from '@/lib/checkout/stock';
 import { revalidatePath } from 'next/cache';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { db } from '@/lib/db';
+import { db, type Transaction } from '@/lib/db';
 import { cartItems, carts, promotions } from '@/lib/db/schema';
-import { ensureCart, getCart } from '@/lib/cart';
+import { ensureCart, getCart, readCart } from '@/lib/cart';
 import { checkPromotion, promotionRejectionMessage } from '@/lib/cart/pricing';
 import {
   quantitySchema,
@@ -31,16 +32,45 @@ const addSchema = z.object({
   quantity: quantitySchema.default(1),
 });
 
+async function editCart<T>(
+  cartId: string,
+  edit: (
+    tx: Transaction,
+    cart: { id: string; promotionCode: string | null },
+  ) => Promise<ActionResult<T>>,
+): Promise<ActionResult<T>> {
+  return db.transaction(async (tx) => {
+    const [cart] = await tx
+      .select({ id: carts.id, promotionCode: carts.promotionCode })
+      .from(carts)
+      .where(
+        and(
+          eq(carts.id, cartId),
+          sql`${carts.convertedOrderId} IS NULL AND ${carts.expiresAt} > NOW()`,
+        ),
+      )
+      .for('update');
+    if (!cart)
+      return actionError(
+        'This bag is no longer active. Please reopen your bag.',
+      );
+    return edit(tx, cart);
+  });
+}
+
 /** Sellable units for a variant right now. */
-async function availableFor(variantId: string): Promise<{
+async function availableFor(
+  tx: Transaction,
+  variantId: string,
+): Promise<{
   available: number;
-  allowBackorder: boolean;
+  preorderOnly: boolean;
   exists: boolean;
 }> {
-  const rows = (await db.execute(sql`
+  const rows = (await tx.execute(sql`
     SELECT
-      GREATEST(COALESCE(i.on_hand,0) - COALESCE(i.reserved,0), 0)::int AS available,
-      COALESCE(i.allow_backorder, false) AS allow_backorder
+      ${storefrontSellableStock}::int AS available,
+      pv.preorder_only
     FROM product_variants pv
     JOIN products p ON p.id = pv.product_id
     LEFT JOIN inventory_items i ON i.variant_id = pv.id
@@ -48,13 +78,13 @@ async function availableFor(variantId: string): Promise<{
       AND pv.status = 'published' AND pv.deleted_at IS NULL
       AND p.status = 'published' AND p.deleted_at IS NULL
     LIMIT 1
-  `)) as unknown as { available: number; allow_backorder: boolean }[];
+  `)) as unknown as { available: number; preorder_only: boolean }[];
 
   const row = rows[0];
-  if (!row) return { available: 0, allowBackorder: false, exists: false };
+  if (!row) return { available: 0, preorderOnly: false, exists: false };
   return {
     available: row.available,
-    allowBackorder: row.allow_backorder,
+    preorderOnly: row.preorder_only,
     exists: true,
   };
 }
@@ -72,43 +102,52 @@ export async function addToCart(input: {
   if (!parsed.success) return actionError('That item could not be added.');
   const { variantId, quantity } = parsed.data;
 
-  const stock = await availableFor(variantId);
-  if (!stock.exists) {
-    return actionError('That product is no longer available.');
-  }
-
   const cartId = await ensureCart();
+  const edited = await editCart(cartId, async (tx) => {
+    const stock = await availableFor(tx, variantId);
+    if (!stock.exists) {
+      return actionError('That product is no longer available.');
+    }
 
-  // How many of this variant are already in the bag, so the check applies to
-  // the resulting total rather than to this request in isolation.
-  const existingRows = await db
-    .select({ quantity: cartItems.quantity })
-    .from(cartItems)
-    .where(
-      and(eq(cartItems.cartId, cartId), eq(cartItems.variantId, variantId)),
-    )
-    .limit(1);
+    // How many of this variant are already in the bag, so the check applies to
+    // the resulting total rather than to this request in isolation.
+    const existingRows = await tx
+      .select({ quantity: cartItems.quantity })
+      .from(cartItems)
+      .where(
+        and(eq(cartItems.cartId, cartId), eq(cartItems.variantId, variantId)),
+      )
+      .limit(1);
 
-  const desired = (existingRows[0]?.quantity ?? 0) + quantity;
+    const desired = (existingRows[0]?.quantity ?? 0) + quantity;
 
-  if (!stock.allowBackorder && desired > stock.available) {
-    return actionError(
-      stock.available === 0
-        ? 'That size is out of stock.'
-        : `Only ${stock.available} left — your bag already has ${existingRows[0]?.quantity ?? 0}.`,
-    );
-  }
+    if (desired > 99)
+      return actionError('You can add up to 99 units of this item.');
+    if (stock.preorderOnly)
+      return actionError(
+        'Pre-order Only items are currently unavailable for checkout.',
+      );
+    if (desired > stock.available) {
+      return actionError(
+        stock.available === 0
+          ? 'That size is out of stock.'
+          : `Only ${stock.available} left — your bag already has ${existingRows[0]?.quantity ?? 0}.`,
+      );
+    }
 
-  await db
-    .insert(cartItems)
-    .values({ cartId, variantId, quantity })
-    .onConflictDoUpdate({
-      target: [cartItems.cartId, cartItems.variantId],
-      set: {
-        quantity: sql`${cartItems.quantity} + ${quantity}`,
-        updatedAt: new Date(),
-      },
-    });
+    await tx
+      .insert(cartItems)
+      .values({ cartId, variantId, quantity })
+      .onConflictDoUpdate({
+        target: [cartItems.cartId, cartItems.variantId],
+        set: {
+          quantity: sql`${cartItems.quantity} + ${quantity}`,
+          updatedAt: new Date(),
+        },
+      });
+    return actionOk();
+  });
+  if (!edited.ok) return actionError(edited.error);
 
   await trackEvent('add_to_cart', { variantId, quantity });
 
@@ -136,28 +175,34 @@ export async function updateCartItemQuantity(input: {
   const line = cart.lines.find((l) => l.id === itemId);
   if (!line) return actionError('That item is no longer in your bag.');
 
-  if (quantity === 0) {
-    await db.delete(cartItems).where(eq(cartItems.id, itemId));
-    revalidatePath('/cart');
+  const edited = await editCart(cart.id, async (tx) => {
+    if (quantity === 0) {
+      await tx.delete(cartItems).where(eq(cartItems.id, itemId));
+      return actionOk();
+    }
+
+    const stock = await availableFor(tx, line.variantId);
+    if (stock.preorderOnly)
+      return actionError(
+        'Pre-order Only items are currently unavailable for checkout.',
+      );
+    if (quantity > stock.available) {
+      return actionError(
+        stock.available === 0
+          ? 'That size is now out of stock.'
+          : `Only ${stock.available} available.`,
+      );
+    }
+
+    await tx
+      .update(cartItems)
+      .set({ quantity, updatedAt: new Date() })
+      .where(eq(cartItems.id, itemId));
+
     return actionOk();
-  }
-
-  const stock = await availableFor(line.variantId);
-  if (!stock.allowBackorder && quantity > stock.available) {
-    return actionError(
-      stock.available === 0
-        ? 'That size is now out of stock.'
-        : `Only ${stock.available} available.`,
-    );
-  }
-
-  await db
-    .update(cartItems)
-    .set({ quantity, updatedAt: new Date() })
-    .where(eq(cartItems.id, itemId));
-
+  });
   revalidatePath('/cart');
-  return actionOk();
+  return edited;
 }
 
 export async function removeCartItem(itemId: string): Promise<ActionResult> {
@@ -169,7 +214,11 @@ export async function removeCartItem(itemId: string): Promise<ActionResult> {
   const line = cart.lines.find((l) => l.id === itemId);
   if (!line) return actionOk();
 
-  await db.delete(cartItems).where(eq(cartItems.id, itemId));
+  const edited = await editCart(cart.id, async (tx) => {
+    await tx.delete(cartItems).where(eq(cartItems.id, itemId));
+    return actionOk();
+  });
+  if (!edited.ok) return edited;
   await trackEvent('remove_from_cart', { variantId: line.variantId });
 
   revalidatePath('/cart');
@@ -193,45 +242,24 @@ export async function applyPromotionCode(code: string): Promise<ActionResult> {
     return actionError('Add something to your bag before applying a code.');
   }
 
-  const rows = await db
-    .select()
-    .from(promotions)
-    .where(eq(promotions.code, normalised))
-    .limit(1);
-
-  const pricedLines = cart.lines.map((l) => ({
-    variantId: l.variantId,
-    productId: l.productId,
-    unitPrice: l.unitPrice,
-    quantity: l.quantity,
-    lineTotal: l.lineTotal,
-    // Scope matching needs brand/category/collection, which getCart does not
-    // expose on the view; re-pricing on read applies the code correctly, so a
-    // successful store here is confirmed by the next read.
-    brandId: '',
-    categoryId: null,
-    collectionIds: [],
-  }));
-
-  const check = checkPromotion(rows[0] ?? null, pricedLines);
-  if (!check.valid && check.reason !== 'no_eligible_items') {
-    return actionError(promotionRejectionMessage(check.reason));
-  }
-
-  await db
-    .update(carts)
-    .set({ promotionCode: normalised, updatedAt: new Date() })
-    .where(eq(carts.id, cart.id));
-
-  // Re-read with full scope information to confirm it actually discounts.
-  const updated = await getCart();
-  if (!updated.pricing.appliedPromotion) {
-    await db
+  const edited = await editCart(cart.id, async (tx, lockedCart) => {
+    const current = await readCart(lockedCart, tx);
+    if (current.lines.length === 0)
+      return actionError('Add something to your bag before applying a code.');
+    const [promotion] = await tx
+      .select()
+      .from(promotions)
+      .where(eq(promotions.code, normalised));
+    const check = checkPromotion(promotion ?? null, current.pricedLines);
+    if (!check.valid)
+      return actionError(promotionRejectionMessage(check.reason));
+    await tx
       .update(carts)
-      .set({ promotionCode: null })
+      .set({ promotionCode: normalised, updatedAt: new Date() })
       .where(eq(carts.id, cart.id));
-    return actionError('That code does not apply to anything in your bag.');
-  }
+    return actionOk();
+  });
+  if (!edited.ok) return edited;
 
   revalidatePath('/cart');
   revalidatePath('/checkout');
@@ -242,10 +270,14 @@ export async function removePromotionCode(): Promise<ActionResult> {
   const cart = await getCart();
   if (!cart.id) return actionOk();
 
-  await db
-    .update(carts)
-    .set({ promotionCode: null, updatedAt: new Date() })
-    .where(eq(carts.id, cart.id));
+  const edited = await editCart(cart.id, async (tx) => {
+    await tx
+      .update(carts)
+      .set({ promotionCode: null, updatedAt: new Date() })
+      .where(eq(carts.id, cart.id));
+    return actionOk();
+  });
+  if (!edited.ok) return edited;
 
   revalidatePath('/cart');
   revalidatePath('/checkout');

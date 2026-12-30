@@ -1,5 +1,5 @@
 import 'server-only';
-import { eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { orders, payments } from '@/lib/db/schema';
 
@@ -14,17 +14,41 @@ export async function recordPaymentStarted(input: {
   providerReference: string | null;
   checkoutSessionId?: string | null;
 }) {
-  await db
-    .update(payments)
-    .set({
-      provider: input.provider,
-      providerReference: input.providerReference,
-      providerPayload: input.checkoutSessionId
-        ? { checkoutSessionId: input.checkoutSessionId }
-        : undefined,
-      updatedAt: new Date(),
-    })
-    .where(eq(payments.orderId, input.orderId));
+  return db.transaction(async (tx) => {
+    const [order] = await tx
+      .select({ status: orders.status })
+      .from(orders)
+      .where(eq(orders.id, input.orderId))
+      .for('update');
+    if (!order || order.status !== 'pending_payment') return false;
+    const [active] = await tx
+      .select({ id: orders.id })
+      .from(orders)
+      .where(
+        and(
+          eq(orders.id, input.orderId),
+          sql`(${orders.reservationExpiresAt} IS NULL OR ${orders.reservationExpiresAt} > clock_timestamp())`,
+        ),
+      );
+    if (!active) return false;
+    await tx
+      .update(payments)
+      .set({
+        provider: input.provider,
+        providerReference: input.providerReference,
+        providerPayload: input.checkoutSessionId
+          ? sql`COALESCE(${payments.providerPayload}, '{}'::jsonb) || jsonb_build_object('checkoutSessionId', ${input.checkoutSessionId}::text)`
+          : undefined,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(payments.orderId, input.orderId),
+          eq(payments.status, 'pending'),
+        ),
+      );
+    return true;
+  });
 }
 
 export async function getStripePaymentContext(reference: string) {

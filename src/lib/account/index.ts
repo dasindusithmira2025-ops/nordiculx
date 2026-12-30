@@ -36,7 +36,7 @@ export type OrderSummary = {
   placedAt: Date;
   itemCount: number;
   /** First few images, for a visual summary in the list. */
-  thumbnails: (string | null)[];
+  thumbnails: string[];
 };
 
 /**
@@ -55,10 +55,10 @@ export async function getOrdersForUser(
       o.created_at,
       (SELECT COALESCE(SUM(oi.quantity), 0)::int FROM order_items oi
         WHERE oi.order_id = o.id) AS item_count,
-      (SELECT ARRAY_AGG(t.image_url) FROM (
-         SELECT oi.image_url FROM order_items oi
-          WHERE oi.order_id = o.id
-          ORDER BY oi.created_at
+      (SELECT ARRAY_AGG(t.image_url ORDER BY t.created_at, t.id) FROM (
+         SELECT oi.image_url, oi.created_at, oi.id FROM order_items oi
+          WHERE oi.order_id = o.id AND NULLIF(oi.image_url, '') IS NOT NULL
+          ORDER BY oi.created_at, oi.id
           LIMIT 4
        ) t) AS thumbnails
     FROM orders o
@@ -77,7 +77,7 @@ export async function getOrdersForUser(
     // src/lib/catalogue/products.ts does for `new_until` and `created_at`.
     created_at: string | Date;
     item_count: number;
-    thumbnails: (string | null)[] | null;
+    thumbnails: string[] | null;
   }[];
 
   return rows.map((r) => ({

@@ -77,6 +77,8 @@ export default async function BrandsPage() {
                         slug={brand.slug}
                         name={brand.name}
                         logoUrl={brand.logoUrl}
+                        logoAlt={brand.logoAlt}
+                        logoHidden={brand.logoHidden}
                         stage={36}
                       />
                     </h2>
@@ -119,6 +121,8 @@ export default async function BrandsPage() {
                         slug={brand.slug}
                         name={brand.name}
                         logoUrl={brand.logoUrl}
+                        logoAlt={brand.logoAlt}
+                        logoHidden={brand.logoHidden}
                         stage={32}
                       />
                       {brand.tagline ? (

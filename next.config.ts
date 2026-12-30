@@ -1,6 +1,11 @@
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { NextConfig } from 'next';
+import {
+  retiredConcernSlugs,
+  retiredPantryRoutes,
+} from './src/lib/seo/retired-routes';
+import { productImageRemotePatterns } from './src/lib/product-image-source';
 
 /** False on CPUs too old for both the native and WebAssembly builds. */
 function sharpLoads() {
@@ -41,50 +46,13 @@ const securityHeaders = [
   },
 ];
 
-/**
- * Routes retired with the Pantry range.
- *
- * The taxonomy and its products are ARCHIVED in the database, not deleted, so
- * order history and the products themselves survive and the decision is
- * reversible. Archiving alone would 404 the URLs, which are linked from
- * elsewhere and indexed, so each retired slug is sent to the nearest page that
- * still means something.
- *
- * Deliberately temporary (307), not permanent: a 308 is cached by browsers
- * effectively forever, and un-retiring a range that has been 308'd is a
- * support problem for every customer who visited it once.
- */
-const retiredPantryRoutes = [
-  { from: '/category/pantry', to: '/shop' },
-  { from: '/category/tea', to: '/category/wellness' },
-  { from: '/category/preserves', to: '/category/wellness' },
-  { from: '/brands/saga-pantry', to: '/brands' },
-  { from: '/product/saga-birch-tea', to: '/category/wellness' },
-  { from: '/product/saga-cloudberry-preserve', to: '/category/wellness' },
-  { from: '/product/saga-forest-honey', to: '/category/wellness' },
-];
-
-/**
- * The nine original skin concerns were replaced by six. The old concern rows
- * are archived (see scripts/concerns-update.ts), so their URLs would 404;
- * each is sent permanently to the concern that now covers it.
- */
-const retiredConcernSlugs = [
-  { from: 'dryness', to: 'dryness-dehydration' },
-  { from: 'dehydration', to: 'dryness-dehydration' },
-  { from: 'barrier-support', to: 'sensitivity-redness' },
-  { from: 'sensitivity', to: 'sensitivity-redness' },
-  { from: 'redness', to: 'sensitivity-redness' },
-  { from: 'blemishes', to: 'acne-blemishes' },
-  { from: 'dullness', to: 'dullness-uneven-tone' },
-  { from: 'uneven-tone', to: 'dullness-uneven-tone' },
-  { from: 'firmness', to: 'fine-lines-aging' },
-];
-
 const nextConfig: NextConfig = {
   ...(process.env.NODE_ENV === 'development' &&
   process.env.NORDICLUX_ADMIN_PREVIEW === '1'
     ? { distDir: '.next/admin-preview' }
+    : {}),
+  ...(process.env.NORDICLUX_E2E === '1'
+    ? { devIndicators: false as const }
     : {}),
   reactStrictMode: true,
   poweredByHeader: false,
@@ -102,11 +70,7 @@ const nextConfig: NextConfig = {
     // Without Sharp the optimizer cannot run, so serve the originals.
     unoptimized: !sharpLoads(),
     formats: ['image/avif', 'image/webp'],
-    remotePatterns: [
-      { protocol: 'https', hostname: 'images.unsplash.com' },
-      { protocol: 'http', hostname: 'localhost' },
-      { protocol: 'http', hostname: 'minio' },
-    ],
+    remotePatterns: [...productImageRemotePatterns],
   },
   experimental: {
     authInterrupts: true,

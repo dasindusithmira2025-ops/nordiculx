@@ -1,7 +1,8 @@
 import 'server-only';
+import { storefrontSellableStock } from '@/lib/checkout/stock';
 import { cookies } from 'next/headers';
 import { and, eq, sql } from 'drizzle-orm';
-import { db } from '@/lib/db';
+import { db, type Transaction } from '@/lib/db';
 import { carts, cartItems, promotions } from '@/lib/db/schema';
 import { generateToken, hashToken } from '@/lib/tokens';
 import { isProduction } from '@/lib/env';
@@ -48,6 +49,9 @@ export type CartLineView = {
   lineTotal: number;
   /** Sellable units right now, for the quantity ceiling in the UI. */
   available: number;
+  maxQuantity: number;
+  sellable: boolean;
+  preorderOnly: boolean;
   /** True when the line exceeds available stock and must be resolved. */
   exceedsStock: boolean;
   inStock: boolean;
@@ -169,7 +173,8 @@ type LineRow = {
   sale_price: number | null;
   quantity: number;
   available: number;
-  allow_backorder: boolean;
+  sellable: boolean;
+  preorder_only: boolean;
   collection_ids: string[] | null;
 };
 
@@ -198,15 +203,42 @@ export async function getCart(): Promise<CartView> {
 
   const cart = cartRows[0];
   if (!cart) return EMPTY_CART;
+  return readCart(cart);
+}
 
-  const rows = (await db.execute(sql`
+export async function readCart(
+  cart: Pick<CartView, 'id' | 'promotionCode'>,
+  tx?: Transaction,
+): Promise<CartView> {
+  const database = tx ?? db;
+  if (tx) {
+    // Read the catalogue after acquiring these locks, so collection membership
+    // and other data changed alongside a product come from a fresh snapshot.
+    await tx.execute(sql`
+      SELECT p.id FROM products p WHERE EXISTS (
+        SELECT 1 FROM cart_items ci
+        JOIN product_variants pv ON pv.id = ci.variant_id
+        WHERE ci.cart_id = ${cart.id} AND pv.product_id = p.id
+      )
+      ORDER BY p.id FOR SHARE
+    `);
+    await tx.execute(sql`
+      SELECT pv.id FROM product_variants pv
+      JOIN cart_items ci ON ci.variant_id = pv.id
+      WHERE ci.cart_id = ${cart.id}
+      ORDER BY pv.id FOR SHARE OF pv
+    `);
+  }
+  const rows = (await database.execute(sql`
     SELECT
       ci.id, ci.variant_id, ci.quantity,
       pv.name AS variant_name, pv.sku, pv.price, pv.sale_price, pv.image_url,
       p.id AS product_id, p.slug, p.name AS product_name,
       b.id AS brand_id, b.name AS brand_name, p.category_id,
-      GREATEST(COALESCE(i.on_hand,0) - COALESCE(i.reserved,0), 0)::int AS available,
-      COALESCE(i.allow_backorder, false) AS allow_backorder,
+      (p.status = 'published' AND pv.status = 'published'
+        AND p.deleted_at IS NULL AND pv.deleted_at IS NULL) AS sellable,
+      ${storefrontSellableStock}::int AS available,
+      pv.preorder_only,
       ARRAY(
         SELECT pc.collection_id FROM product_collections pc WHERE pc.product_id = p.id
       ) AS collection_ids
@@ -216,13 +248,13 @@ export async function getCart(): Promise<CartView> {
     JOIN brands b ON b.id = p.brand_id
     LEFT JOIN inventory_items i ON i.variant_id = pv.id
     WHERE ci.cart_id = ${cart.id}
-      AND pv.deleted_at IS NULL AND p.deleted_at IS NULL
-    ORDER BY ci.created_at ASC
+    ORDER BY ci.created_at ASC, ci.id ASC
   `)) as unknown as LineRow[];
 
+  // Pricing and presentation use the same order for a stable discount allocation.
   const lines: CartLineView[] = rows.map((r) => {
     const unitPrice = r.sale_price ?? r.price;
-    const inStock = r.available > 0 || r.allow_backorder;
+    const inStock = r.sellable && !r.preorder_only && r.available > 0;
     return {
       id: r.id,
       variantId: r.variant_id,
@@ -239,8 +271,16 @@ export async function getCart(): Promise<CartView> {
       quantity: r.quantity,
       lineTotal: unitPrice * r.quantity,
       available: r.available,
+      preorderOnly: r.preorder_only,
+      maxQuantity: r.preorder_only ? 0 : Math.min(r.available, 99),
+      sellable: r.sellable,
       inStock,
-      exceedsStock: !r.allow_backorder && r.quantity > r.available,
+      exceedsStock:
+        !r.sellable ||
+        r.quantity < 1 ||
+        r.quantity > 99 ||
+        r.preorder_only ||
+        r.quantity > r.available,
     };
   });
 
@@ -264,7 +304,7 @@ export async function getCart(): Promise<CartView> {
   let promotionWarning: string | null = null;
 
   if (cart.promotionCode) {
-    const promoRows = await db
+    const promoRows = await database
       .select()
       .from(promotions)
       .where(eq(promotions.code, cart.promotionCode))
@@ -329,11 +369,11 @@ export async function markCartConverted(cartId: string, orderId: string) {
  * (the payment provider was unreachable), so the same bag can be submitted
  * again.
  */
-export async function reopenCart(cartId: string) {
+export async function reopenCart(cartId: string, orderId: string) {
   await db
     .update(carts)
     .set({ convertedOrderId: null, updatedAt: new Date() })
-    .where(eq(carts.id, cartId));
+    .where(and(eq(carts.id, cartId), eq(carts.convertedOrderId, orderId)));
 }
 
 /** Clears the cart cookie — called after checkout completes. */

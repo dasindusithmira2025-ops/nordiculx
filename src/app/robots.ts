@@ -29,10 +29,16 @@ export default function robots(): MetadataRoute.Robots {
           // Faceted URLs multiply into near-duplicate pages; the canonical
           // listing is the unfiltered one.
           '/*?*brand=',
+          '/*?*category=',
           '/*?*concern=',
           '/*?*skin=',
           '/*?*sort=',
           '/*?*page=',
+          '/*?*min=',
+          '/*?*max=',
+          '/*?*stock=',
+          '/*?*sale=',
+          '/*?*q=',
         ],
       },
     ],

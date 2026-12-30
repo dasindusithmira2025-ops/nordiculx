@@ -28,6 +28,12 @@ async function staffSignIn(
   await expect(page).toHaveURL(/\/admin(\?|$)/);
 }
 
+async function openMobileAdminMenu(page: Page) {
+  if (test.info().project.name === 'mobile') {
+    await page.getByRole('button', { name: 'Menu', exact: true }).click();
+  }
+}
+
 test.describe('staff authentication', () => {
   test('the admin is not reachable while signed out', async ({ page }) => {
     await page.goto('/admin');
@@ -64,6 +70,7 @@ test.describe('staff authentication', () => {
       page.getByRole('heading', { level: 1, name: /good to see you/i }),
     ).toBeVisible();
 
+    await openMobileAdminMenu(page);
     await page.getByRole('button', { name: /sign out/i }).click();
     await expect(page).toHaveURL(/\/admin\/login/);
 
@@ -86,6 +93,7 @@ test.describe('permissions', () => {
     await staffSignIn(page, OWNER);
 
     const nav = page.getByRole('navigation', { name: 'Admin' });
+    await openMobileAdminMenu(page);
     for (const label of ['Orders', 'Products', 'Reviews', 'Support']) {
       await expect(nav.getByRole('link', { name: label })).toBeVisible();
     }
@@ -97,6 +105,7 @@ test.describe('permissions', () => {
     await staffSignIn(page, SUPPORT);
 
     const nav = page.getByRole('navigation', { name: 'Admin' });
+    await openMobileAdminMenu(page);
     await expect(nav.getByRole('link', { name: 'Orders' })).toBeVisible();
     await expect(nav.getByRole('link', { name: 'Support' })).toBeVisible();
     // `support` does not hold reviews.moderate.

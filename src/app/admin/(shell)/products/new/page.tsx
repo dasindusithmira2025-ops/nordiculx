@@ -1,8 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { requireStaff } from '@/lib/auth';
 import { getAdminProductReferences } from '@/lib/admin/queries';
 import { PhotoInput } from '@/components/admin/photo-input';
 import { CreateProductForm } from '@/components/admin/products/product-action-forms';
+
+import { SkuProductFields } from '@/components/admin/products/sku-fields';
 
 const statusOptions = [
   { value: 'draft', label: 'Draft' },
@@ -31,7 +34,7 @@ export default async function NewProductPage() {
         aria-label="Product details"
         className="border-line bg-surface rounded-xl border p-4 sm:p-6"
       >
-        <CreateProductForm>
+        <CreateProductForm requestToken={randomUUID()}>
           <label>
             <span className="text-fg text-sm font-medium">Name</span>
             <input
@@ -41,53 +44,7 @@ export default async function NewProductPage() {
               className="border-line-strong bg-surface text-fg focus:border-fg mt-1.5 w-full rounded-md border px-3 py-2 text-sm"
             />
           </label>
-          <label>
-            <span className="text-fg text-sm font-medium">SKU</span>
-            <input
-              name="sku"
-              placeholder="Unique item code"
-              required
-              className="border-line-strong bg-surface text-fg focus:border-fg mt-1.5 w-full rounded-md border px-3 py-2 text-sm"
-            />
-          </label>
-          <label>
-            <span className="text-fg text-sm font-medium">Brand</span>
-            <select
-              name="brandId"
-              required
-              className="border-line-strong bg-surface text-fg focus:border-fg mt-1.5 w-full rounded-md border px-3 py-2 text-sm"
-            >
-              <option value="">Choose brand</option>
-              {refs.brands.map((brand) => (
-                <option key={brand.id} value={brand.id}>
-                  {brand.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span className="text-fg text-sm font-medium">Category</span>
-            <select
-              name="categoryId"
-              className="border-line-strong bg-surface text-fg focus:border-fg mt-1.5 w-full rounded-md border px-3 py-2 text-sm"
-            >
-              <option value="">Uncategorised</option>
-              {refs.categories.map((category) => (
-                <option key={category.id} value={category.id}>
-                  {category.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <span className="text-fg text-sm font-medium">Variant</span>
-            <input
-              name="variantName"
-              defaultValue="Standard"
-              required
-              className="border-line-strong bg-surface text-fg focus:border-fg mt-1.5 w-full rounded-md border px-3 py-2 text-sm"
-            />
-          </label>
+          <SkuProductFields brands={refs.brands} categories={refs.categories} />
           <label>
             <span className="text-fg text-sm font-medium">LKR price</span>
             <input
@@ -123,6 +80,10 @@ export default async function NewProductPage() {
                 </option>
               ))}
             </select>
+          </label>
+          <label className="text-fg flex items-center gap-2 text-sm">
+            <input type="checkbox" name="preorderOnly" />
+            Pre-order Only (online ordering unavailable)
           </label>
           <label className="md:col-span-2">
             <span className="text-fg text-sm font-medium">Product photo</span>

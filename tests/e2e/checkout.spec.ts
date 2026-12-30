@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { addToBag, buyableProduct, registerCustomer } from './fixtures';
+import { addToBag, buyableProduct, signInFreshCustomer } from './fixtures';
 
 /**
  * Checkout, end to end.
@@ -15,7 +15,7 @@ const CUSTOMER = {
 };
 
 async function addSomethingToBag(page: Page) {
-  await registerCustomer(page);
+  await signInFreshCustomer(page);
   await addToBag(page);
 }
 

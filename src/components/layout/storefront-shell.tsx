@@ -52,7 +52,7 @@ export function StorefrontShell({
       </main>
 
       <SearchDialog open={searchOpen} onClose={() => setSearchOpen(false)} />
-      <CartDrawer />
+      <CartDrawer isSignedIn={isSignedIn} />
     </>
   );
 }

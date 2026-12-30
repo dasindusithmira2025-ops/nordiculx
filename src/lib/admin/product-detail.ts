@@ -43,7 +43,7 @@ export type EditorVariant = {
   reserved: number;
   available: number;
   lowStockThreshold: number;
-  allowBackorder: boolean;
+  preorderOnly: boolean;
 };
 
 export type EditorMedia = {
@@ -114,7 +114,7 @@ export async function getProductForEdit(
              COALESCE(i.on_hand, 0)::int AS on_hand,
              COALESCE(i.reserved, 0)::int AS reserved,
              COALESCE(i.low_stock_threshold, 5)::int AS low_stock_threshold,
-             COALESCE(i.allow_backorder, FALSE) AS allow_backorder
+             pv.preorder_only AS preorder_only
         FROM product_variants pv
         LEFT JOIN inventory_items i ON i.variant_id = pv.id
        WHERE pv.product_id = ${id} AND pv.deleted_at IS NULL
@@ -213,7 +213,7 @@ export async function getProductForEdit(
         on_hand: number;
         reserved: number;
         low_stock_threshold: number;
-        allow_backorder: boolean;
+        preorder_only: boolean;
       };
       return {
         id: row.id,
@@ -234,7 +234,7 @@ export async function getProductForEdit(
         reserved: row.reserved,
         available: Math.max(row.on_hand - row.reserved, 0),
         lowStockThreshold: row.low_stock_threshold,
-        allowBackorder: row.allow_backorder,
+        preorderOnly: row.preorder_only,
       };
     }),
     media: (media as unknown as Record<string, never>[]).map((m) => {
@@ -265,7 +265,7 @@ export async function getProductEditorReferences() {
       SELECT id, name FROM brands ORDER BY name
     `) as unknown as Promise<{ id: string; name: string }[]>,
     db.execute(sql`
-      SELECT c.id, c.name, parent.name AS parent_name
+      SELECT c.id, CASE WHEN c.status = 'published' THEN c.name ELSE c.name || ' (' || c.status::text || ')' END AS name, parent.name AS parent_name
         FROM categories c
         LEFT JOIN categories parent ON parent.id = c.parent_id
        ORDER BY COALESCE(parent.name, c.name), parent.name NULLS FIRST, c.name

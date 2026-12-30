@@ -7,6 +7,8 @@ import { PAGE_SIZE, parseListing } from '@/lib/catalogue/query';
 import type { ListingSearchParams } from '@/lib/catalogue/query';
 import { currentUser } from '@/lib/auth';
 import { getWishlistProductIds } from '@/lib/wishlist';
+import { brandLogo } from '@/lib/catalogue/brand-logos';
+import { BrandLogo } from '@/components/catalogue/brand-logo';
 import { PageHeader } from '@/components/layout/page-header';
 import { ListingBody } from '@/components/catalogue/listing';
 import { Prose } from '@/components/ui/display';
@@ -85,6 +87,13 @@ export default async function BrandPage({
       <PageHeader
         eyebrow={brand.originCountry ?? 'Brand'}
         title={brand.name}
+        aside={
+          !brand.logoHidden && (brand.logoUrl || brandLogo(brand.slug)) ? (
+            <div aria-hidden>
+              <BrandLogo {...brand} stage={64} />
+            </div>
+          ) : null
+        }
         description={brand.tagline ?? brand.description}
         trail={[
           { label: 'Brands', href: '/brands' },

@@ -1,4 +1,4 @@
-import Image from 'next/image';
+import { EditorialImage } from '@/components/home/editorial-image';
 import { ButtonLink } from '@/components/ui/button';
 
 /**
@@ -43,7 +43,7 @@ export function Hero({
     >
       {imageUrl ? (
         <>
-          <Image
+          <EditorialImage
             src={imageUrl}
             alt={imageAlt ?? ''}
             fill

@@ -147,7 +147,10 @@ test.describe('routine finder', () => {
   }) => {
     await page.goto(COMPLETE);
 
-    const before = await routineSteps(page).allInnerTexts();
+    const steps = routineSteps(page);
+    await expect(steps.first()).toBeVisible();
+    const before = await steps.allTextContents();
+    expect(before.length).toBeGreaterThanOrEqual(3);
 
     await page.getByRole('button', { name: /save routine/i }).click();
 
@@ -160,8 +163,9 @@ test.describe('routine finder', () => {
     await expect(page).toHaveURL(/\/routine-finder\/[2-9A-Z]{8}/);
     await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
 
-    const after = await routineSteps(page).allInnerTexts();
-    expect(after).toEqual(before);
+    // Compare the ordered content independently of CSS text transforms and
+    // line breaks during the saved route's stylesheet load.
+    await expect(steps).toHaveText(before);
   });
 
   test('an unknown routine code 404s', async ({ page }) => {

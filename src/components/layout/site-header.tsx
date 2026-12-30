@@ -73,7 +73,17 @@ export function SiteHeader({
   useEffect(() => {
     if (!openId) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenId(null);
+      if (e.key !== 'Escape') return;
+      const trigger = Array.from(
+        headerRef.current?.querySelectorAll<HTMLButtonElement>(
+          'button[aria-controls]',
+        ) ?? [],
+      ).find(
+        (button) =>
+          button.getAttribute('aria-controls') === `meganav-${openId}`,
+      );
+      if (headerRef.current?.contains(document.activeElement)) trigger?.focus();
+      setOpenId(null);
     };
     const onPointerDown = (e: PointerEvent) => {
       if (!headerRef.current?.contains(e.target as Node)) setOpenId(null);
@@ -103,13 +113,13 @@ export function SiteHeader({
       >
         <nav
           aria-label="Primary"
-          className="page-x mx-auto flex h-16 max-w-(--container-page) items-center gap-4 md:h-20"
+          className="mx-auto grid min-h-16 max-w-(--container-page) grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2 px-3 min-[27rem]:flex min-[27rem]:gap-3 sm:px-6 lg:min-h-20 xl:px-10"
           onMouseLeave={scheduleClose}
         >
           {/* Menu trigger: same left drawer on every breakpoint */}
           <IconButton
             label="Open menu"
-            className="-ml-2"
+            className="-ml-1 shrink-0"
             onClick={() => {
               setOpenId(null);
               setMobileOpen(true);
@@ -118,20 +128,20 @@ export function SiteHeader({
             <MenuIcon />
           </IconButton>
 
-          <Wordmark />
+          <Wordmark className="whitespace-nowrap" />
 
           {/* Desktop navigation */}
-          <ul className="ml-6 hidden items-center lg:flex xl:ml-10">
+          <ul className="hidden min-w-0 flex-1 flex-wrap items-center justify-center gap-x-3 gap-y-0.5 py-2 xl:flex 2xl:gap-x-5">
             {navigation.map((item) => {
               const hasChildren = item.children.length > 0;
               const isOpen = openId === item.id;
 
               if (!hasChildren) {
                 return (
-                  <li key={item.id}>
+                  <li className="max-w-full min-w-0" key={item.id}>
                     <Link
                       href={item.href}
-                      className="eyebrow text-fg-muted hover:text-fg inline-flex h-20 items-center px-3 whitespace-nowrap transition-colors"
+                      className="eyebrow text-fg-muted hover:text-fg inline-flex min-h-11 max-w-full items-center text-center [overflow-wrap:anywhere] transition-colors"
                       onMouseEnter={() => {
                         cancelClose();
                         setOpenId(null);
@@ -153,21 +163,23 @@ export function SiteHeader({
                     aria-expanded={isOpen}
                     aria-controls={`meganav-${item.id}`}
                     className={cn(
-                      'eyebrow inline-flex h-20 items-center gap-1.5 px-3 whitespace-nowrap transition-colors',
+                      'eyebrow inline-flex min-h-11 max-w-full items-center gap-1.5 text-left [overflow-wrap:anywhere] transition-colors',
                       isOpen ? 'text-fg' : 'text-fg-muted hover:text-fg',
                     )}
-                    onClick={() => setOpenId(isOpen ? null : item.id)}
+                    onClick={(event) =>
+                      setOpenId(isOpen && event.detail === 0 ? null : item.id)
+                    }
                     onMouseEnter={() => {
                       cancelClose();
                       setOpenId(item.id);
                     }}
                   >
-                    {item.label}
+                    <span className="min-w-0">{item.label}</span>
                     <ChevronDownIcon
                       width={12}
                       height={12}
                       className={cn(
-                        'duration-micro transition-transform',
+                        'duration-micro shrink-0 transition-transform',
                         isOpen && 'rotate-180',
                       )}
                     />
@@ -181,18 +193,13 @@ export function SiteHeader({
               lives in the menu drawer instead. The divider separates company
               presence from a customer's account and bag. */}
           {socialLinks ? (
-            <div className="border-line ml-auto hidden border-l pl-3 xl:block">
+            <div className="border-line hidden shrink-0 border-l pl-3 2xl:block">
               {socialLinks}
             </div>
           ) : null}
 
           {/* Actions */}
-          <div
-            className={cn(
-              'flex items-center gap-0.5',
-              socialLinks ? 'ml-auto xl:ml-2' : 'ml-auto',
-            )}
-          >
+          <div className="col-span-2 flex shrink-0 items-center justify-center gap-1 min-[27rem]:ml-auto xl:ml-0">
             <IconButton label="Search" onClick={onOpenSearch}>
               <SearchIcon />
             </IconButton>
@@ -302,11 +309,12 @@ function MegaPanel({
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
       className={cn(
-        'border-line bg-surface-raised absolute inset-x-0 top-full hidden border-b lg:block',
+        'border-line bg-surface-raised absolute inset-x-0 top-full max-h-[70dvh] overflow-y-auto border-b',
+        open ? 'hidden xl:block' : 'hidden',
         open && 'animate-slide-down',
       )}
     >
-      <div className="page-x mx-auto grid max-w-(--container-page) grid-cols-4 gap-10 py-12">
+      <div className="page-x mx-auto grid max-w-(--container-page) grid-cols-4 gap-10 py-12 [overflow-wrap:anywhere]">
         {[...columns.entries()].map(([group, items]) => (
           <div key={group}>
             <p className="eyebrow text-fg-subtle mb-5">{group}</p>
@@ -365,7 +373,7 @@ function MobileNav({
 
   return (
     <Drawer open={open} onClose={onClose} title="Menu" side="left">
-      <nav aria-label="Menu" className="flex flex-col">
+      <nav aria-label="Menu" className="flex flex-col [overflow-wrap:anywhere]">
         {navigation.map((item) => {
           const hasChildren = item.children.length > 0;
           const isExpanded = expanded === item.id;
@@ -381,7 +389,7 @@ function MobileNav({
                 <ChevronRightIcon
                   width={16}
                   height={16}
-                  className="text-fg-subtle"
+                  className="text-fg-subtle shrink-0"
                 />
               </Link>
             );
@@ -396,12 +404,12 @@ function MobileNav({
                 onClick={() => setExpanded(isExpanded ? null : item.id)}
                 className="font-display text-fg flex w-full items-center justify-between px-5 py-4 text-left text-xl"
               >
-                {item.label}
+                <span className="min-w-0">{item.label}</span>
                 <ChevronDownIcon
                   width={16}
                   height={16}
                   className={cn(
-                    'text-fg-subtle duration-micro transition-transform',
+                    'text-fg-subtle duration-micro shrink-0 transition-transform',
                     isExpanded && 'rotate-180',
                   )}
                 />

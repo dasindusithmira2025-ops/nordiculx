@@ -1,7 +1,8 @@
 import { timingSafeEqual } from 'node:crypto';
 import { env } from '@/lib/env';
 import { dispatchPaidOrderNotifications } from '@/lib/notifications/paid-order';
-import { expireStaleUnpaidOrders } from '@/lib/checkout/cancel-payment';
+import { expireStaleUnpaidOrders } from '@/lib/checkout/expire-reservations';
+import { dispatchRestockNotifications } from '@/lib/back-in-stock';
 
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
@@ -26,7 +27,16 @@ export async function POST(request: Request) {
     return new Response(null, { status: 401 });
   }
 
-  const expired = await expireStaleUnpaidOrders();
-  const result = await dispatchPaidOrderNotifications({ limit: 25 });
-  return Response.json({ ...result, expiredOrders: expired.cancelled });
+  const [expired, result] = await Promise.all([
+    expireStaleUnpaidOrders(),
+    dispatchPaidOrderNotifications({ limit: 25 }),
+  ]);
+  const restock = await dispatchRestockNotifications();
+  return Response.json({
+    ...result,
+    expiredOrders: expired.cancelled,
+    expiryFailures: expired.failed,
+    providerProcessing: expired.processing,
+    restock,
+  });
 }

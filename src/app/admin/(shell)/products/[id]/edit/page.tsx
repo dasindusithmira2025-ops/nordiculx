@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Link from 'next/link';
 import { notFound } from 'next/navigation';
 import { requireStaff } from '@/lib/auth';
@@ -21,6 +22,7 @@ import { formatMoney } from '@/lib/money';
 import { PhotoInput } from '@/components/admin/photo-input';
 import { Badge } from '@/components/ui/display';
 import { adminField, Cell, PageHeader } from '@/components/admin/admin-ui';
+import { VariantSku } from '@/components/admin/products/sku-fields';
 import { RowForm } from '@/components/admin/row-form';
 import { ProductForm } from '@/components/admin/products/product-form';
 
@@ -189,11 +191,7 @@ export default async function EditProductPage({
               <input type="hidden" name="productId" value={product.id} />
 
               <div className="mb-3 flex flex-wrap items-center gap-3">
-                <Badge
-                  tone={variant.status === 'published' ? 'success' : 'neutral'}
-                >
-                  {variant.sku}
-                </Badge>
+                <VariantSku sku={variant.sku} />
                 {variant.isDefault ? (
                   <Badge tone="neutral">Default</Badge>
                 ) : null}
@@ -216,6 +214,7 @@ export default async function EditProductPage({
                 id=""
                 action={saveProductVariant}
                 saveLabel="Add variant"
+                requestToken={randomUUID()}
               >
                 <input type="hidden" name="productId" value={product.id} />
                 <VariantFields variant={null} />
@@ -284,7 +283,6 @@ function VariantFields({
 }: {
   variant: {
     name: string;
-    sku: string;
     optionLabel: string | null;
     price: number;
     salePrice: number | null;
@@ -298,7 +296,7 @@ function VariantFields({
     sortOrder: number;
     onHand: number;
     lowStockThreshold: number;
-    allowBackorder: boolean;
+    preorderOnly: boolean;
   } | null;
 }) {
   return (
@@ -313,15 +311,11 @@ function VariantFields({
             className={adminField}
           />
         </Cell>
-        <Cell label="SKU">
-          <input
-            name="sku"
-            required
-            maxLength={80}
-            defaultValue={variant?.sku ?? ''}
-            className={adminField}
-          />
-        </Cell>
+        {variant === null ? (
+          <p className="text-fg-subtle self-center text-sm">
+            SKU assigned automatically when saved.
+          </p>
+        ) : null}
         <Cell label="Second option" hint="Optional shade or finish.">
           <input
             name="optionLabel"
@@ -454,11 +448,11 @@ function VariantFields({
         <label className="text-fg flex items-center gap-2 self-end pb-2 text-sm">
           <input
             type="checkbox"
-            name="allowBackorder"
-            defaultChecked={variant?.allowBackorder ?? false}
+            name="preorderOnly"
+            defaultChecked={variant?.preorderOnly ?? false}
             className="size-4"
           />
-          Backorder
+          Pre-order Only
         </label>
       </div>
     </div>

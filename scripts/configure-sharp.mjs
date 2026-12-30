@@ -50,5 +50,5 @@ if (
     renameSync(file, `${file}.disabled`);
   }
 
-  console.log('Sharp configured to use WebAssembly on Linux x64.');
+  process.stdout.write('Sharp configured to use WebAssembly on Linux x64.\n');
 }

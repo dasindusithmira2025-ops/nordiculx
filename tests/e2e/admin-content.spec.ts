@@ -68,7 +68,9 @@ test.describe('admin content', () => {
     await expect(page.getByText(message)).toHaveCount(0);
   });
 
-  test('a policy page edit reaches its public route', async ({ page }) => {
+  test('a policy remains under review until an owner approves publication', async ({
+    page,
+  }) => {
     // A different page per project: both would otherwise edit the same body
     // and overwrite each other's sentence.
     const [title, path] =
@@ -85,15 +87,30 @@ test.describe('admin content', () => {
       .getByRole('link', { name: title, exact: true })
       .click();
 
-    const body = page.getByRole('textbox', { name: 'Body', exact: true });
-    await body.fill(`## ${title}
-
-${sentence} full policy pending.`);
+    const fillPublication = async () => {
+      await page
+        .getByRole('textbox', { name: 'Body', exact: true })
+        .fill(`## ${title}\n\n${sentence}`);
+      await page
+        .getByRole('combobox', { name: 'Status', exact: true })
+        .selectOption('published');
+      await page.getByLabel('Still needs legal review').uncheck();
+    };
+    await fillPublication();
+    await page.getByRole('button', { name: /save page/i }).click();
+    await expect(
+      page.getByText(/owner must provide a policy approval reference/i),
+    ).toBeVisible();
+    // The uncontrolled form returns to persisted values after a rejection.
+    await fillPublication();
+    await page
+      .getByLabel('Policy approval reference')
+      .fill('Synthetic E2E approval');
     await page.getByRole('button', { name: /save page/i }).click();
     await expect(page.getByRole('status')).toContainText('Saved');
 
     await page.goto(path);
-    await expect(page.getByText(sentence)).toBeVisible();
+    await expect(page.getByText(sentence, { exact: true })).toBeVisible();
     // The `##` became a real heading rather than literal text.
     await expect(
       page.getByRole('heading', { level: 2, name: title }),

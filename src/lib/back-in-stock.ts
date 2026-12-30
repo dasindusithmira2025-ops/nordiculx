@@ -1,6 +1,7 @@
 import 'server-only';
-import { and, eq, isNull, sql } from 'drizzle-orm';
-import { db } from '@/lib/db';
+import { and, eq, isNull, lte, sql } from 'drizzle-orm';
+import { sellableStock } from '@/lib/checkout/stock';
+import { db, type Transaction } from '@/lib/db';
 import {
   backInStockSubscriptions,
   brands,
@@ -18,13 +19,19 @@ import { generateToken, hashToken } from '@/lib/tokens';
  * Subscribing is idempotent per (variant, email) — the unique index enforces
  * it, and a repeat request re-arms an already-notified row rather than adding
  * a second. `notifiedAt` is what stops a restock from mailing the same person
- * twice: it is stamped in the same statement that selects the recipients, so
- * two concurrent restocks cannot both claim the same subscriber.
+ * twice after a recorded delivery. The worker locks each subscription while
+ * handing it off to mail and records the outcome before releasing the lock.
  *
  * Unsubscribing goes through a hashed token. The mailed link cannot be
  * reconstructed from a database dump, and it identifies exactly one row, so no
  * signed-in session is needed to act on it.
  */
+
+const availableUnits = sellableStock(
+  sql`${inventoryItems.onHand}`,
+  sql`${inventoryItems.reserved}`,
+  sql`${productVariants.id}`,
+);
 
 export type SubscribeResult =
   | { ok: true; alreadyInStock: boolean }
@@ -38,11 +45,12 @@ export async function subscribeToRestock(input: {
   const rows = await db
     .select({
       variantId: productVariants.id,
-      available: sql<number>`COALESCE(${inventoryItems.onHand} - ${inventoryItems.reserved}, 0)`,
+      available: sql<number>`${availableUnits}`,
     })
     .from(productVariants)
+    .innerJoin(products, eq(products.id, productVariants.productId))
     .leftJoin(inventoryItems, eq(inventoryItems.variantId, productVariants.id))
-    .where(eq(productVariants.id, input.variantId))
+    .where(and(eq(productVariants.id, input.variantId), visibleVariant))
     .limit(1);
 
   const variant = rows[0];
@@ -70,6 +78,7 @@ export async function subscribeToRestock(input: {
       // unsubscribing, is waiting again.
       set: {
         notifiedAt: null,
+        nextAttemptAt: new Date(),
         unsubscribedAt: null,
         userId: input.userId,
       },
@@ -78,77 +87,108 @@ export async function subscribeToRestock(input: {
   return { ok: true, alreadyInStock: false };
 }
 
-/**
- * Notifies everyone waiting on a variant that is now sellable.
- *
- * Called from every path that raises stock. Safe to call when nothing changed:
- * it does nothing when the variant is still out of stock or nobody is waiting.
- *
- * Returns how many messages were sent, which is what the admin surfaces.
- */
-export async function notifyRestock(variantId: string): Promise<number> {
-  const rows = await db
+const visibleVariant = and(
+  eq(products.status, 'published'),
+  eq(productVariants.status, 'published'),
+  eq(productVariants.preorderOnly, false),
+  isNull(products.deletedAt),
+  isNull(productVariants.deletedAt),
+);
+
+function dueRestocks(database: typeof db | Transaction) {
+  return database
     .select({
-      available: sql<number>`COALESCE(${inventoryItems.onHand} - ${inventoryItems.reserved}, 0)`,
+      id: backInStockSubscriptions.id,
+      email: backInStockSubscriptions.email,
       productName: products.name,
       productSlug: products.slug,
       brandName: brands.name,
       variantName: productVariants.name,
     })
-    .from(productVariants)
+    .from(backInStockSubscriptions)
+    .innerJoin(
+      productVariants,
+      eq(productVariants.id, backInStockSubscriptions.variantId),
+    )
     .innerJoin(products, eq(products.id, productVariants.productId))
     .innerJoin(brands, eq(brands.id, products.brandId))
-    .leftJoin(inventoryItems, eq(inventoryItems.variantId, productVariants.id))
-    .where(eq(productVariants.id, variantId))
-    .limit(1);
+    .innerJoin(
+      inventoryItems,
+      eq(inventoryItems.variantId, productVariants.id),
+    );
+}
 
-  const variant = rows[0];
-  if (!variant || variant.available <= 0) return 0;
+function dueForDelivery() {
+  return and(
+    visibleVariant,
+    sql`${availableUnits} > 0`,
+    isNull(backInStockSubscriptions.notifiedAt),
+    isNull(backInStockSubscriptions.unsubscribedAt),
+    lte(backInStockSubscriptions.nextAttemptAt, new Date()),
+  );
+}
 
-  // Claim-then-send: stamping `notified_at` in the UPDATE that returns the
-  // recipients means a second concurrent restock selects nobody, so the same
-  // restock event cannot mail one person twice.
-  const claimed = await db
-    .update(backInStockSubscriptions)
-    .set({ notifiedAt: new Date() })
+async function deliverRestock(id: string) {
+  return db.transaction(async (tx) => {
+    const [subscription] = await dueRestocks(tx)
+      .where(and(dueForDelivery(), eq(backInStockSubscriptions.id, id)))
+      .for('update', { of: backInStockSubscriptions, skipLocked: true });
+    if (!subscription) return null;
+
+    const token = generateToken();
+    const result = await sendMail(
+      backInStockEmail({
+        to: subscription.email,
+        productName: subscription.productName,
+        brandName: subscription.brandName,
+        variantName: subscription.variantName,
+        productSlug: subscription.productSlug,
+        unsubscribeToken: token,
+      }),
+    );
+
+    await tx
+      .update(backInStockSubscriptions)
+      .set(
+        result.sent
+          ? { notifiedAt: new Date(), unsubscribeTokenHash: hashToken(token) }
+          : { nextAttemptAt: new Date(Date.now() + 5 * 60_000) },
+      )
+      .where(eq(backInStockSubscriptions.id, id));
+    return result.sent;
+  });
+}
+
+export async function dispatchRestockNotifications(variantId?: string) {
+  const candidates = await dueRestocks(db)
     .where(
       and(
-        eq(backInStockSubscriptions.variantId, variantId),
-        isNull(backInStockSubscriptions.notifiedAt),
-        isNull(backInStockSubscriptions.unsubscribedAt),
+        dueForDelivery(),
+        variantId
+          ? eq(backInStockSubscriptions.variantId, variantId)
+          : undefined,
       ),
     )
-    .returning({
-      id: backInStockSubscriptions.id,
-      email: backInStockSubscriptions.email,
-    });
+    .orderBy(
+      backInStockSubscriptions.nextAttemptAt,
+      backInStockSubscriptions.id,
+    )
+    .limit(25);
 
-  if (claimed.length === 0) return 0;
+  let sent = 0;
+  let failed = 0;
+  for (let offset = 0; offset < candidates.length; offset += 5) {
+    const outcomes = await Promise.all(
+      candidates.slice(offset, offset + 5).map(({ id }) => deliverRestock(id)),
+    );
+    sent += outcomes.filter((outcome) => outcome === true).length;
+    failed += outcomes.filter((outcome) => outcome === false).length;
+  }
+  return { sent, failed };
+}
 
-  // A fresh token per notification: the one from sign-up was never stored in
-  // plaintext, so it cannot be put in this email.
-  await Promise.all(
-    claimed.map(async (subscription) => {
-      const token = generateToken();
-      await db
-        .update(backInStockSubscriptions)
-        .set({ unsubscribeTokenHash: hashToken(token) })
-        .where(eq(backInStockSubscriptions.id, subscription.id));
-
-      await sendMail(
-        backInStockEmail({
-          to: subscription.email,
-          productName: variant.productName,
-          brandName: variant.brandName,
-          variantName: variant.variantName,
-          productSlug: variant.productSlug,
-          unsubscribeToken: token,
-        }),
-      );
-    }),
-  );
-
-  return claimed.length;
+export async function notifyRestock(variantId: string) {
+  return (await dispatchRestockNotifications(variantId)).sent;
 }
 
 /** Marks a subscription as unsubscribed. Returns false for an unknown token. */

@@ -25,8 +25,7 @@ export function NewsletterForm({ source = 'footer' }: { source?: string }) {
       <p role="status" className="text-fg-muted flex items-start gap-2 text-sm">
         <CheckIcon width={16} height={16} className="text-fg mt-0.5 shrink-0" />
         <span>
-          Thank you — if that address is not already on the list, you will hear
-          from us shortly.
+          Thank you. Check your inbox for a link to manage your subscription.
         </span>
       </p>
     );
@@ -36,9 +35,9 @@ export function NewsletterForm({ source = 'footer' }: { source?: string }) {
     <form action={formAction} className="space-y-4">
       <input type="hidden" name="source" value={source} />
 
-      <div className="flex items-end gap-3">
+      <div className="flex flex-wrap items-end gap-3">
         <Field
-          className="flex-1"
+          className="min-w-0 flex-1 basis-36"
           error={
             state?.fieldErrors?.email ??
             (state?.ok === false ? state.error : null)

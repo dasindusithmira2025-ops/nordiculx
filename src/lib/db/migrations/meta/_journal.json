@@ -43,6 +43,27 @@
       "when": 1791981464736,
       "tag": "0005_black_proudstar",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797872393714,
+      "tag": "0006_restock_notification_retry",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1798475036562,
+      "tag": "0007_automatic_sku",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798574878931,
+      "tag": "0008_client_revision",
+      "breakpoints": true
     }
   ]
 }

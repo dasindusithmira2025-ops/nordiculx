@@ -9,6 +9,12 @@ import {
   generateProductMedia,
   vesselForStep,
 } from './generate-media';
+import {
+  calculateShipping,
+  FREE_DELIVERY_MESSAGE,
+  STANDARD_SHIPPING,
+} from '@/lib/cart/pricing';
+import { formatMoney } from '@/lib/money';
 import * as data from './seed-data';
 
 /**
@@ -38,6 +44,9 @@ if (process.env.NODE_ENV === 'production') {
  * (`npm run migrate:catalogue`). Use it for any database a client will see.
  */
 const DEMO_CATALOGUE = !process.argv.includes('--no-demo-catalogue');
+const GENERATE_DEMO_MEDIA = !process.argv.includes(
+  '--skip-demo-media-generation',
+);
 const demoBrands = DEMO_CATALOGUE ? data.brands : [];
 const demoProducts = DEMO_CATALOGUE ? data.products : [];
 
@@ -65,6 +74,16 @@ async function truncateAll() {
 }
 
 async function main() {
+  // Fixture SKUs are stable. Re-seeding in place would retire those SKUs and
+  // then attempt to reuse them after the catalogue had already been cleared.
+  const [history] = await db.execute<{ exists: boolean }>(raw`
+    SELECT EXISTS (SELECT FROM sku_reservations) AS "exists"
+  `);
+  if (history?.exists) {
+    throw new Error(
+      'Seeding requires a fresh disposable database with no SKU history.',
+    );
+  }
   const started = Date.now();
   console.warn('Clearing existing data…');
   await truncateAll();
@@ -74,9 +93,10 @@ async function main() {
   // The wordmarks are drawn here rather than committed, for the same reason
   // the product still-lifes are: they belong to the demo catalogue, and a run
   // with `--no-demo-catalogue` should not leave assets for brands it skipped.
-  await generateBrandLogos(
-    demoBrands.map((b) => ({ key: b.slug, name: b.name, ...b.logo })),
-  );
+  if (GENERATE_DEMO_MEDIA)
+    await generateBrandLogos(
+      demoBrands.map((b) => ({ key: b.slug, name: b.name, ...b.logo })),
+    );
   const brandRows =
     demoBrands.length === 0
       ? []
@@ -220,14 +240,15 @@ async function main() {
   console.warn(
     `Generating catalogue imagery for ${demoProducts.length} products…`,
   );
-  await generateProductMedia(
-    demoProducts.map((p, i) => ({
-      key: p.slug,
-      shape: vesselForStep(p.routineStep),
-      groundIndex: i % 5,
-      label: p.name.split(' ')[0] ?? 'Nordic',
-    })),
-  );
+  if (GENERATE_DEMO_MEDIA)
+    await generateProductMedia(
+      demoProducts.map((p, i) => ({
+        key: p.slug,
+        shape: vesselForStep(p.routineStep),
+        groundIndex: i % 5,
+        label: p.name.split(' ')[0] ?? 'Nordic',
+      })),
+    );
 
   console.warn('Seeding products…');
   const productBySlug = new Map<string, string>();
@@ -700,7 +721,7 @@ async function main() {
     {
       code: 'WELCOME10',
       name: 'Welcome — 10% off',
-      description: 'Ten percent off a first order over $50.',
+      description: `Ten percent off eligible orders from ${formatMoney(5000)}.`,
       type: 'percentage',
       scope: 'order',
       value: 10,
@@ -713,7 +734,7 @@ async function main() {
     {
       code: 'FREEDELIVERY',
       name: 'Free island-wide delivery',
-      description: 'Free standard delivery on orders over $100.',
+      description: 'Complimentary standard delivery with this promotion.',
       type: 'free_shipping',
       scope: 'order',
       value: 0,
@@ -1096,7 +1117,7 @@ async function main() {
   console.warn('Seeding navigation, homepage and support content…');
   await db.insert(s.announcements).values([
     {
-      message: 'Complimentary island-wide delivery on orders over $100',
+      message: FREE_DELIVERY_MESSAGE,
       href: '/shipping',
       enabled: true,
       sortOrder: 0,
@@ -1127,6 +1148,7 @@ async function main() {
 
   const elapsed = ((Date.now() - started) / 1000).toFixed(1);
   console.warn(`\nSeed complete in ${elapsed}s`);
+  if (process.argv.includes('--quiet-credentials')) return;
   console.warn('─'.repeat(64));
   console.warn(
     'DEVELOPMENT CREDENTIALS — seeded databases only, never production',
@@ -1166,7 +1188,7 @@ async function seedNavigation(
     children?: { label: string; href: string; column?: string }[];
   }[] = [
     {
-      label: 'Shop all',
+      label: 'Shop All',
       href: '/shop',
     },
     {
@@ -1404,8 +1426,8 @@ async function seedHomepage(collectionBySlug: Map<string, string>) {
           },
           {
             imageUrl: '/media/editorial/offer-free-delivery.webp',
-            imageAlt: 'Complimentary island-wide delivery over $100',
-            eyebrow: 'Over $100',
+            imageAlt: FREE_DELIVERY_MESSAGE,
+            eyebrow: 'Standard delivery',
             title: 'Complimentary delivery',
             ctaLabel: 'Start shopping',
             href: '/shop',
@@ -1518,8 +1540,7 @@ async function seedSupportContent() {
     },
     {
       question: 'Do you deliver island-wide?',
-      answer:
-        'Yes. Standard delivery is available to all districts, and is complimentary on orders over $100.',
+      answer: FREE_DELIVERY_MESSAGE,
       category: 'delivery',
       sortOrder: 2,
     },
@@ -1643,7 +1664,7 @@ async function seedSupportContent() {
     },
     draft('Shipping', 'shipping', [
       'Standard island-wide delivery is typically 1–2 working days within Colombo and 2–4 working days elsewhere.',
-      'Delivery is complimentary on orders over $100. Below that a flat standard rate applies, shown at checkout before payment.',
+      `${FREE_DELIVERY_MESSAGE} Below that, standard delivery costs ${formatMoney(STANDARD_SHIPPING.amount)}.`,
       'This page is a working draft. Final shipping terms, rates and courier partners must be confirmed by Nordic Lux before launch.',
     ]),
     draft('Returns', 'returns-policy', [
@@ -2149,7 +2170,7 @@ async function seedOrders(
   for (const spec of specs) {
     const customer = customers[spec.customerIndex]!;
     const subtotal = spec.lines.reduce((sum, l) => sum + l.price * l.qty, 0);
-    const shipping = subtotal >= 10000 ? 0 : 4500;
+    const shipping = calculateShipping(STANDARD_SHIPPING, subtotal, null);
     const grandTotal = subtotal + shipping;
     const placedAt = new Date(Date.now() - spec.daysAgo * 24 * 60 * 60 * 1000);
 
@@ -2167,7 +2188,7 @@ async function seedOrders(
         grandTotal,
         shippingAddress: address,
         billingAddress: address,
-        shippingMethod: 'standard',
+        shippingMethod: STANDARD_SHIPPING.method,
         placedAt,
         deliveredAt:
           spec.status === 'delivered'

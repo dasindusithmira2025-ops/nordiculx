@@ -8,6 +8,7 @@ import { trackEvent } from '@/lib/analytics';
 import { PageHeader } from '@/components/layout/page-header';
 import { CheckoutForm } from '@/components/checkout/checkout-form';
 import { CheckoutSummary } from '@/components/checkout/order-summary';
+import { checkoutQuote } from '@/lib/checkout/quote';
 
 export const metadata: Metadata = {
   title: 'Checkout — Nordic Lux',
@@ -62,6 +63,7 @@ export default async function CheckoutPage() {
               savedAddresses={savedAddresses}
               defaultEmail={user.email}
               hasStockIssues={cart.hasStockIssues}
+              quote={checkoutQuote(cart)}
             />
           </div>
           <CheckoutSummary cart={cart} />

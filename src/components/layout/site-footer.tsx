@@ -1,3 +1,4 @@
+import { env } from '@/lib/env';
 import Link from 'next/link';
 import { getNavigation } from '@/lib/catalogue/taxonomy';
 import { SocialLinks } from './social-links';
@@ -82,10 +83,10 @@ export async function SiteFooter() {
               22/A, Kirillawaththa, Weboda East, Weboda 11858, Sri Lanka
               <br />
               <a
-                href="mailto:thenordiclux@gmail.com"
+                href={`mailto:${env.MAIL_GENERAL_INQUIRIES}`}
                 className="link-underline text-fg-muted"
               >
-                thenordiclux@gmail.com
+                {env.MAIL_GENERAL_INQUIRIES}
               </a>
             </address>
 

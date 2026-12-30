@@ -1,6 +1,8 @@
 import 'server-only';
 import { and, eq, sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
+import { env } from '@/lib/env';
+import { endUnpaidReservation } from './cancel-payment';
 import {
   notificationDeliveries,
   orders,
@@ -35,6 +37,8 @@ export type ConfirmPaymentInput = {
   currency?: string | null;
   checkoutReference?: string | null;
   eventId?: string | null;
+  /** Set only after Stripe itself confirms capture for this hosted checkout. */
+  verifiedStripeCapture?: boolean;
 };
 
 export type ConfirmPaymentResult =
@@ -57,6 +61,9 @@ export async function confirmPayment(
     const rows = await tx
       .select({
         id: orders.id,
+        reference: orders.reference,
+        promotionId: orders.promotionId,
+        paymentReference: payments.providerReference,
         grandTotal: orders.grandTotal,
         status: orders.status,
         paymentStatus: orders.paymentStatus,
@@ -67,7 +74,7 @@ export async function confirmPayment(
       .from(orders)
       .innerJoin(payments, eq(payments.orderId, orders.id))
       .where(eq(orders.reference, input.reference))
-      .for('update')
+      .for('update', { of: orders })
       .limit(1);
 
     const order = rows[0];
@@ -99,11 +106,7 @@ export async function confirmPayment(
     // An underpaid order must never be marked paid. Providers can be told the
     // wrong amount by a tampered checkout form, so the order's own total — which
     // was computed server-side — is the number that counts.
-    if (
-      input.status === 'paid' &&
-      input.amount != null &&
-      input.amount !== order.grandTotal
-    ) {
+    if (input.status === 'paid' && input.amount !== order.grandTotal) {
       return { ok: false as const, reason: 'amount_mismatch' as const };
     }
 
@@ -111,8 +114,56 @@ export async function confirmPayment(
     if (
       order.paymentStatus === 'paid' ||
       order.paymentStatus === 'refunded' ||
-      (order.paymentStatus === 'failed' && input.status === 'failed')
+      (order.status !== 'pending_payment' &&
+        order.paymentStatus === 'failed' &&
+        input.status === 'failed')
     ) {
+      return { ok: true as const, orderId: order.id, changed: false };
+    }
+
+    // Recheck wall time after obtaining the order lock. Cleanup and settlement
+    // arbitrate on this same lock, and an elapsed hold cannot be revived.
+    if (
+      order.status === 'pending_payment' &&
+      ['pending', 'failed'].includes(order.paymentStatus)
+    ) {
+      const [elapsed] = await tx
+        .select({ id: orders.id })
+        .from(orders)
+        .where(
+          and(
+            eq(orders.id, order.id),
+            sql`${orders.reservationExpiresAt} <= clock_timestamp()`,
+          ),
+        );
+      const stripeCapture =
+        input.provider === 'stripe' &&
+        input.status === 'paid' &&
+        input.verifiedStripeCapture;
+      if ((elapsed && !stripeCapture) || input.status === 'failed') {
+        await endUnpaidReservation(
+          tx,
+          order,
+          elapsed ? 'checkout_session_expired' : 'payment_failed',
+        );
+        order.status = 'cancelled';
+        if (input.status === 'failed') {
+          await tx
+            .update(payments)
+            .set({
+              provider: input.provider,
+              providerReference:
+                input.providerReference ?? order.paymentReference,
+              providerPayload: input.eventId
+                ? { ...payload, lastEventId: input.eventId }
+                : payload,
+            })
+            .where(eq(payments.orderId, order.id));
+          return { ok: true as const, orderId: order.id, changed: true };
+        }
+      }
+    }
+    if (order.status === 'cancelled' && input.status !== 'paid') {
       return { ok: true as const, orderId: order.id, changed: false };
     }
 
@@ -180,19 +231,7 @@ export async function confirmPayment(
     }
 
     if (input.status === 'failed') {
-      await tx
-        .update(orders)
-        .set({ paymentStatus: 'failed', updatedAt: new Date() })
-        .where(eq(orders.id, order.id));
-
-      await tx.insert(trackingEvents).values({
-        orderId: order.id,
-        status: 'pending_payment',
-        message: 'Payment was not completed.',
-        source: 'system',
-      });
-
-      return { ok: true as const, orderId: order.id, changed: true };
+      return { ok: true as const, orderId: order.id, changed: false };
     }
 
     // Paid. The status guard in the WHERE clause is what makes a concurrent
@@ -232,6 +271,17 @@ export async function confirmPayment(
         channel: 'email',
       })
       .onConflictDoNothing();
+
+    if (env.MAIL_INTERNAL_ORDERS_TO) {
+      await tx
+        .insert(notificationDeliveries)
+        .values({
+          orderId: order.id,
+          orderReference: input.reference,
+          channel: 'internal_email',
+        })
+        .onConflictDoNothing();
+    }
 
     return { ok: true as const, orderId: order.id, changed: true };
   });

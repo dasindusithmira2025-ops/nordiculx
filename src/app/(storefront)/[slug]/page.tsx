@@ -3,6 +3,8 @@ import { notFound } from 'next/navigation';
 import { getPageBySlug } from '@/lib/catalogue/taxonomy';
 import { PageHeader } from '@/components/layout/page-header';
 import { ContentBlocks } from '@/components/content/blocks';
+import { policyNeedsReview } from '@/lib/content/policies';
+import Link from 'next/link';
 
 /**
  * CMS-driven static pages: /about, /authenticity, /shipping, /returns-policy,
@@ -27,7 +29,12 @@ export async function generateMetadata({
 
   return {
     title: page.seoTitle ?? `${page.title} — Nordic Lux`,
-    description: page.seoDescription ?? undefined,
+    description: policyNeedsReview(page)
+      ? undefined
+      : (page.seoDescription ?? undefined),
+    robots: policyNeedsReview(page)
+      ? { index: false, follow: true }
+      : undefined,
     alternates: { canonical: `/${page.slug}` },
   };
 }
@@ -57,7 +64,17 @@ export default async function CmsPage({
       />
 
       <div className="page-x mx-auto max-w-(--container-page) pb-28">
-        <ContentBlocks blocks={page.body} />
+        {policyNeedsReview(page) ? (
+          <p className="text-fg-muted">
+            This information is under review.{' '}
+            <Link href="/contact" className="link-underline">
+              Contact Nordic Lux
+            </Link>{' '}
+            for help.
+          </p>
+        ) : (
+          <ContentBlocks blocks={page.body} />
+        )}
 
         {/* Policy pages are only trustworthy if the reader can see how current
             they are. */}

@@ -34,7 +34,9 @@ export default async function PayPage({
   if (
     paymentProvider !== 'payhere' ||
     order.status !== 'pending_payment' ||
-    order.paymentStatus === 'paid'
+    order.paymentStatus === 'paid' ||
+    (order.reservationExpiresAt !== null &&
+      order.reservationExpiresAt <= new Date())
   ) {
     redirect(orderUrl);
   }
@@ -48,6 +50,7 @@ export default async function PayPage({
     currency: order.currency,
     customerEmail: order.email,
     customerPhone: order.phone,
+    shippingAddress: order.shippingAddress,
     customerFirstName: firstName,
     customerLastName: rest.join(' ') || '-',
     returnUrl: `${publicEnv.appUrl}${orderUrl}`,

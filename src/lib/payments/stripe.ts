@@ -30,6 +30,7 @@ export type StripeCheckoutRequest = {
   customerEmail: string;
   returnUrl: string;
   cancelUrl: string;
+  reservationExpiresAt?: Date;
 };
 
 export async function createStripeCheckoutSession(
@@ -62,10 +63,10 @@ export async function createStripeCheckoutSession(
       },
       success_url: `${request.returnUrl}?stripe_session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${request.cancelUrl}?payment=cancelled`,
-      // Stock is reserved while the session is open. Stripe's 24-hour default
-      // would hide an abandoned bag's items from everyone else for a day; an
-      // hour is ample to pay, and expiry releases them via the webhook.
-      expires_at: Math.floor(Date.now() / 1000) + 60 * 60,
+      // Stripe requires at least 30 minutes. Leave a minute for webhook delivery.
+      expires_at: request.reservationExpiresAt
+        ? Math.floor(request.reservationExpiresAt.getTime() / 1000) - 60
+        : Math.floor(Date.now() / 1000) + 30 * 60 + 30,
     },
     { idempotencyKey: `nordiclux-checkout-${request.orderId}` },
   );
@@ -80,6 +81,34 @@ export async function createStripeCheckoutSession(
         ? session.payment_intent
         : (session.payment_intent?.id ?? null),
   };
+}
+
+type ReservationCheckout = Pick<
+  Stripe.Checkout.Session,
+  | 'id'
+  | 'status'
+  | 'payment_status'
+  | 'amount_total'
+  | 'currency'
+  | 'payment_intent'
+  | 'metadata'
+>;
+
+export async function inspectExpiredStripeCheckout(
+  sessionId: string,
+): Promise<ReservationCheckout> {
+  const sessions = client().checkout.sessions;
+  const request = { timeout: 5_000, maxNetworkRetries: 0 };
+  let session = await sessions.retrieve(sessionId, {}, request);
+  if (session.status === 'open') {
+    try {
+      session = await sessions.expire(sessionId, {}, request);
+    } catch (error) {
+      session = await sessions.retrieve(sessionId, {}, request);
+      if (session.status === 'open') throw error;
+    }
+  }
+  return session;
 }
 
 export function constructStripeEvent(

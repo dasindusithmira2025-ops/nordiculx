@@ -9,6 +9,7 @@ export default defineConfig([
   prettier,
   globalIgnores([
     '.next/**',
+    '.tmp/**',
     'out/**',
     'build/**',
     'next-env.d.ts',

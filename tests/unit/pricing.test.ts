@@ -230,6 +230,36 @@ describe('apportionDiscount', () => {
 });
 
 describe('calculateShipping', () => {
+  it.each([
+    [1_499_999, 45_000],
+    [1_500_000, 0],
+    [1_500_001, 0],
+  ])(
+    'charges the configured amount at a subtotal of %i minor units',
+    (subtotal, expected) => {
+      expect(calculateShipping(STANDARD_SHIPPING, subtotal, null)).toBe(
+        expected,
+      );
+    },
+  );
+
+  it('applies the threshold after discounts and honors a free-delivery code', () => {
+    const lines = [line({ unitPrice: 1_500_001 })];
+    expect(
+      priceOrder({
+        lines,
+        shippingRate: STANDARD_SHIPPING,
+        promotion: promo({ type: 'fixed_amount', value: 2 }),
+      }).shippingTotal,
+    ).toBe(45_000);
+    expect(
+      priceOrder({
+        lines: [line()],
+        shippingRate: STANDARD_SHIPPING,
+        promotion: promo({ type: 'free_shipping' }),
+      }).shippingTotal,
+    ).toBe(0);
+  });
   it('charges the standard rate below the free threshold', () => {
     expect(calculateShipping(STANDARD_SHIPPING, 5000, null)).toBe(
       STANDARD_SHIPPING.amount,

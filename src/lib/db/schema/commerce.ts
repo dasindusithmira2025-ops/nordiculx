@@ -276,6 +276,7 @@ export const orders = pgTable(
     idempotencyKey: text(),
 
     placedAt: timestamp({ withTimezone: true }),
+    reservationExpiresAt: timestamp({ withTimezone: true }),
     cancelledAt: timestamp({ withTimezone: true }),
     deliveredAt: timestamp({ withTimezone: true }),
 
@@ -287,6 +288,11 @@ export const orders = pgTable(
     uniqueIndex('orders_idempotency_key_unique').on(t.idempotencyKey),
     index('orders_user_id_idx').on(t.userId, t.createdAt),
     index('orders_status_idx').on(t.status),
+    index('orders_pending_reservation_expiry_idx')
+      .on(t.reservationExpiresAt, t.id)
+      .where(
+        sql`${t.status} = 'pending_payment' AND ${t.reservationExpiresAt} IS NOT NULL`,
+      ),
     index('orders_email_idx').on(t.email),
     index('orders_created_at_idx').on(t.createdAt),
     check('orders_grand_total_non_negative', sql`${t.grandTotal} >= 0`),
@@ -325,6 +331,7 @@ export const orderItems = pgTable(
   },
   (t) => [
     index('order_items_order_id_idx').on(t.orderId),
+    index('order_items_variant_order_idx').on(t.variantId, t.orderId),
     index('order_items_product_id_idx').on(t.productId),
     check('order_items_quantity_positive', sql`${t.quantity} > 0`),
   ],
@@ -461,7 +468,7 @@ export const notificationDeliveries = pgTable(
     index('notification_deliveries_ready_idx').on(t.status, t.nextAttemptAt),
     check(
       'notification_deliveries_channel_valid',
-      sql`${t.channel} IN ('email', 'whatsapp')`,
+      sql`${t.channel} IN ('email', 'whatsapp', 'internal_email')`,
     ),
     check(
       'notification_deliveries_status_valid',

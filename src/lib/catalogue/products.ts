@@ -1,4 +1,5 @@
 import 'server-only';
+import { storefrontSellableStock } from '@/lib/checkout/stock';
 import { sql, type SQL } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { discountPercent } from '@/lib/money';
@@ -25,7 +26,9 @@ import type {
  * which binds parameters — user input is never concatenated into SQL.
  */
 
-const LOW_STOCK_THRESHOLD = 5;
+const availableUnits = sql`CASE WHEN pv.preorder_only THEN 0 ELSE ${storefrontSellableStock} END`;
+const preorderOnly = sql`pv.preorder_only`;
+const lowVariantStock = sql`(${availableUnits} > 0 AND ${availableUnits} <= i.low_stock_threshold AND NOT ${preorderOnly})`;
 
 /** Only published, non-deleted products are ever visible on the storefront. */
 const visibleProduct = sql`p.status = 'published' AND p.deleted_at IS NULL`;
@@ -42,8 +45,11 @@ const variantAggregate = sql`
       MIN(pv.sale_price)                                   AS min_sale_price,
       BOOL_OR(pv.sale_price IS NOT NULL)                   AS has_sale,
       COUNT(*)::int                                        AS variant_count,
-      COALESCE(SUM(GREATEST(COALESCE(i.on_hand, 0) - COALESCE(i.reserved, 0), 0)), 0)::int AS available,
-      BOOL_OR(COALESCE(i.allow_backorder, false))          AS allow_backorder,
+      COALESCE(SUM(${availableUnits}), 0)::int AS available,
+      BOOL_AND(${preorderOnly}) AS preorder_only,
+      BOOL_OR(${preorderOnly}) AS has_preorder,
+      BOOL_OR(${lowVariantStock}) AND
+        BOOL_AND(${availableUnits} = 0 OR ${lowVariantStock}) AS low_stock,
       (ARRAY_AGG(pv.id ORDER BY pv.is_default DESC, pv.sort_order ASC))[1] AS default_variant_id
     FROM product_variants pv
     LEFT JOIN inventory_items i ON i.variant_id = pv.id
@@ -82,7 +88,9 @@ type CardRow = {
   has_sale: boolean | null;
   variant_count: number | null;
   available: number | null;
-  allow_backorder: boolean | null;
+  preorder_only: boolean | null;
+  has_preorder: boolean | null;
+  low_stock: boolean | null;
   default_variant_id: string | null;
   url: string | null;
   alt: string | null;
@@ -95,7 +103,7 @@ function toCard(row: CardRow): ProductCardView {
   const effectivePrice = row.min_effective ?? fromPrice;
   const onSale = Boolean(row.has_sale) && effectivePrice < fromPrice;
   const available = row.available ?? 0;
-  const inStock = available > 0 || Boolean(row.allow_backorder);
+  const inStock = available > 0;
 
   return {
     id: row.id,
@@ -123,7 +131,8 @@ function toCard(row: CardRow): ProductCardView {
     ratingAverage: Number(row.rating_average ?? 0),
     ratingCount: Number(row.rating_count ?? 0),
     inStock,
-    lowStock: inStock && available > 0 && available <= LOW_STOCK_THRESHOLD,
+    preorder: row.preorder_only ? 'only' : row.has_preorder ? 'some' : null,
+    lowStock: Boolean(row.low_stock),
     isNew: row.new_until !== null && new Date(row.new_until) > new Date(),
     variantCount: row.variant_count ?? 0,
     defaultVariantId: row.default_variant_id,
@@ -143,13 +152,14 @@ function buildConditions(filters: ProductFilters): SQL {
   const parts: SQL[] = [visibleProduct];
 
   if (filters.categorySlugs?.length) {
-    // Matches the category itself or any of its children, so "Skincare"
-    // includes everything filed under Cleansers, Serums and so on.
-    parts.push(sql`EXISTS (
-      SELECT 1 FROM categories c
-      LEFT JOIN categories parent ON parent.id = c.parent_id
-      WHERE c.id = p.category_id
-        AND (c.slug IN ${filters.categorySlugs} OR parent.slug IN ${filters.categorySlugs})
+    parts.push(sql`p.category_id IN (
+      WITH RECURSIVE matching(id) AS (
+        SELECT id FROM categories WHERE status = 'published' AND slug IN ${filters.categorySlugs}
+        UNION
+        SELECT child.id FROM categories child JOIN matching parent ON child.parent_id = parent.id
+        WHERE child.status = 'published'
+      )
+      SELECT id FROM matching
     )`);
   }
 
@@ -194,7 +204,7 @@ function buildConditions(filters: ProductFilters): SQL {
   }
 
   if (filters.inStockOnly) {
-    parts.push(sql`(v.available > 0 OR v.allow_backorder)`);
+    parts.push(sql`(v.available > 0)`);
   }
 
   if (filters.onSaleOnly) {
@@ -225,7 +235,7 @@ function buildOrderBy(sort: ProductSort): SQL {
       // product staff flagged leads the row; below that the order is what
       // customers actually bought, so a store with no sales yet degrades to
       // the flag and then to rating rather than to an empty listing.
-      return sql`(v.available > 0) DESC, p.best_seller DESC, ${unitsSoldFor()} DESC, p.rating_count DESC, p.created_at DESC`;
+      return sql`COALESCE(v.available > 0, false) DESC, p.best_seller DESC, ${unitsSoldFor()} DESC, p.rating_count DESC, p.created_at DESC`;
     case 'newest':
       return sql`p.created_at DESC`;
     case 'price-asc':
@@ -240,7 +250,7 @@ function buildOrderBy(sort: ProductSort): SQL {
     default:
       // In-stock first: an out-of-stock product at the top of a grid is a
       // dead end, whatever its merchandising weight.
-      return sql`(v.available > 0) DESC, p.featured DESC, p.created_at DESC`;
+      return sql`COALESCE(v.available > 0, false) DESC, p.featured DESC, p.created_at DESC`;
   }
 }
 
@@ -252,9 +262,13 @@ export async function listProducts(options: {
 }): Promise<ProductListResult> {
   const filters = options.filters ?? {};
   const sort = options.sort ?? 'featured';
-  const page = Math.max(1, options.page ?? 1);
+  const requestedPage = options.page ?? 1;
+  const page =
+    Number.isSafeInteger(requestedPage) && requestedPage >= 1
+      ? requestedPage
+      : 1;
   const pageSize = Math.min(96, Math.max(1, options.pageSize ?? 24));
-  const offset = (page - 1) * pageSize;
+  const offset = Math.min((page - 1) * pageSize, Number.MAX_SAFE_INTEGER);
 
   const where = buildConditions(filters);
 
@@ -263,7 +277,7 @@ export async function listProducts(options: {
       p.id, p.slug, p.name, p.subtitle, p.rating_average, p.rating_count, p.new_until,
       b.name AS brand_name, b.slug AS brand_slug,
       v.min_price, v.min_effective, v.min_sale_price, v.has_sale, v.variant_count,
-      v.available, v.allow_backorder, v.default_variant_id,
+      v.available, v.preorder_only, v.has_preorder, v.low_stock, v.default_variant_id,
       img.url, img.alt, img.hover_url, img.hover_alt,
       COUNT(*) OVER()::int AS total_count
     FROM products p
@@ -271,9 +285,13 @@ export async function listProducts(options: {
     ${variantAggregate}
     ${mediaJoin}
     WHERE ${where}
-    ORDER BY ${buildOrderBy(sort)}
+    ORDER BY ${buildOrderBy(sort)}, p.id
     LIMIT ${pageSize} OFFSET ${offset}
   `)) as unknown as (CardRow & { total_count: number })[];
+
+  // Stale bookmarks and filters that shrink the result set land on page one.
+  if (rows.length === 0 && page > 1)
+    return listProducts({ ...options, page: 1 });
 
   const total = rows[0]?.total_count ?? 0;
 
@@ -409,7 +427,7 @@ export async function getProductBySlug(
       b.name AS brand_name, b.slug AS brand_slug,
       c.name AS category_name, c.slug AS category_slug,
       v.min_price, v.min_effective, v.min_sale_price, v.has_sale, v.variant_count,
-      v.available, v.allow_backorder, v.default_variant_id,
+      v.available, v.preorder_only, v.has_preorder, v.low_stock, v.default_variant_id,
       img.url, img.alt, img.hover_url, img.hover_alt
     FROM products p
     JOIN brands b ON b.id = p.brand_id
@@ -439,9 +457,9 @@ export async function getProductBySlug(
     db.execute(sql`
       SELECT pv.id, pv.sku, pv.name, pv.price, pv.sale_price, pv.volume_ml,
              pv.image_url, pv.is_default,
-             GREATEST(COALESCE(i.on_hand,0) - COALESCE(i.reserved,0), 0)::int AS available,
-             COALESCE(i.allow_backorder, false) AS allow_backorder,
-             COALESCE(i.low_stock_threshold, ${LOW_STOCK_THRESHOLD})::int AS low_stock_threshold
+             ${availableUnits}::int AS available,
+             ${preorderOnly} AS preorder_only,
+             COALESCE(${lowVariantStock}, false) AS low_stock
         FROM product_variants pv
         LEFT JOIN inventory_items i ON i.variant_id = pv.id
        WHERE pv.product_id = ${row.id}
@@ -458,8 +476,8 @@ export async function getProductBySlug(
         image_url: string | null;
         is_default: boolean;
         available: number;
-        allow_backorder: boolean;
-        low_stock_threshold: number;
+        preorder_only: boolean;
+        low_stock: boolean;
       }[]
     >,
 
@@ -498,7 +516,7 @@ export async function getProductBySlug(
   const variantViews: VariantView[] = variants.map((v) => {
     const effectivePrice = v.sale_price ?? v.price;
     const available = v.available;
-    const inStock = available > 0 || v.allow_backorder;
+    const inStock = available > 0 && !v.preorder_only;
     return {
       id: v.id,
       sku: v.sku,
@@ -513,8 +531,9 @@ export async function getProductBySlug(
       imageUrl: v.image_url,
       isDefault: v.is_default,
       available,
+      preorderOnly: v.preorder_only,
       inStock,
-      lowStock: inStock && available > 0 && available <= v.low_stock_threshold,
+      lowStock: v.low_stock,
     };
   });
 
@@ -559,7 +578,7 @@ export async function getRelatedProducts(
       p.id, p.slug, p.name, p.subtitle, p.rating_average, p.rating_count, p.new_until,
       b.name AS brand_name, b.slug AS brand_slug,
       v.min_price, v.min_effective, v.min_sale_price, v.has_sale, v.variant_count,
-      v.available, v.allow_backorder, v.default_variant_id,
+      v.available, v.preorder_only, v.has_preorder, v.low_stock, v.default_variant_id,
       img.url, img.alt, img.hover_url, img.hover_alt
     FROM product_relations pr
     JOIN products p ON p.id = pr.related_product_id
@@ -583,7 +602,7 @@ export async function getProductsByIds(
       p.id, p.slug, p.name, p.subtitle, p.rating_average, p.rating_count, p.new_until,
       b.name AS brand_name, b.slug AS brand_slug,
       v.min_price, v.min_effective, v.min_sale_price, v.has_sale, v.variant_count,
-      v.available, v.allow_backorder, v.default_variant_id,
+      v.available, v.preorder_only, v.has_preorder, v.low_stock, v.default_variant_id,
       img.url, img.alt, img.hover_url, img.hover_alt
     FROM products p
     JOIN brands b ON b.id = p.brand_id

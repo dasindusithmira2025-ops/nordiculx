@@ -55,6 +55,8 @@ export const getBrands = cache(async () => {
       description: brands.description,
       originCountry: brands.originCountry,
       logoUrl: brands.logoUrl,
+      logoAlt: brands.logoAlt,
+      logoHidden: brands.logoHidden,
       heroImageUrl: brands.heroImageUrl,
       featured: brands.featured,
       // The outer column is written literally as `brands.id`, NOT interpolated
@@ -93,7 +95,7 @@ export const getBrands = cache(async () => {
  */
 export const getTopSellingBrands = cache(async (limit = 8) => {
   const rows = (await db.execute(sql`
-    SELECT b.id, b.name, b.slug, b.tagline, b.logo_url, b.hero_image_url,
+    SELECT b.id, b.name, b.slug, b.tagline, b.logo_url, b.logo_alt, b.logo_hidden, b.hero_image_url,
            b.featured, b.merchandising_rank,
            COALESCE(sales.units, 0)::int AS units,
            (SELECT COUNT(*)::int FROM products p
@@ -120,6 +122,8 @@ export const getTopSellingBrands = cache(async (limit = 8) => {
     slug: string;
     tagline: string | null;
     logo_url: string | null;
+    logo_alt: string | null;
+    logo_hidden: boolean;
     hero_image_url: string | null;
     featured: boolean;
     merchandising_rank: number | null;
@@ -138,6 +142,8 @@ export const getTopSellingBrands = cache(async (limit = 8) => {
       slug: r.slug,
       tagline: r.tagline,
       logoUrl: r.logo_url,
+      logoAlt: r.logo_alt,
+      logoHidden: r.logo_hidden,
       heroImageUrl: r.hero_image_url,
       featured: r.featured,
       productCount: r.product_count,
@@ -326,7 +332,19 @@ export const getNavigation = cache(
         ),
       )
       .orderBy(asc(navigationItems.sortOrder));
-    return buildNav(rows);
+    if (!rows.some(({ href }) => href.startsWith('/category/')))
+      return buildNav(rows);
+    const published = await db
+      .select({ slug: categories.slug })
+      .from(categories)
+      .where(eq(categories.status, 'published'));
+    const allowed = new Set(published.map(({ slug }) => slug));
+    return buildNav(
+      rows.filter(({ href }) => {
+        const match = /^\/category\/([a-z0-9-]+)(?:[?#]|$)/.exec(href);
+        return !match || allowed.has(match[1]!);
+      }),
+    );
   },
 );
 

@@ -116,6 +116,20 @@ test.describe('authentication', () => {
     await expect(page.getByRole('status')).toBeVisible();
   });
 
+  test('registration creates a new customer and signs them in', async ({
+    page,
+  }) => {
+    await page.goto('/account/register');
+    await page.getByLabel('First name').fill('New');
+    await page.getByLabel('Last name').fill('Shopper');
+    const email = `registration-${crypto.randomUUID()}@example.test`;
+    await page.getByLabel('Email address').fill(email);
+    await page.getByLabel('Password').fill('a-long-enough-passphrase');
+    await page.getByRole('button', { name: /create account/i }).click();
+    await expect(page).toHaveURL(/\/account$/);
+    await expect(page.getByText(email, { exact: true })).toBeVisible();
+  });
+
   test('an already signed-in visitor is redirected off the login page', async ({
     page,
   }) => {
@@ -150,6 +164,7 @@ test.describe('account pages', () => {
 
   test('one customer cannot read another customer’s order', async ({
     page,
+    browser,
   }) => {
     // Take a real reference belonging to the first customer...
     await signIn(page);
@@ -158,13 +173,17 @@ test.describe('account pages', () => {
       await page.locator('a[href^="/account/orders/NL-"]').first().innerText()
     ).trim();
 
-    await page.getByRole('button', { name: /sign out/i }).click();
-
     // ...then ask for it as somebody else. A real reference must 404, not 403
     // and not render: a 403 would confirm the reference exists.
-    await signIn(page, OTHER);
-    const response = await page.goto(`/account/orders/${reference}`);
-    expect(response?.status()).toBe(404);
+    const context = await browser.newContext();
+    try {
+      const otherPage = await context.newPage();
+      await signIn(otherPage, OTHER);
+      const response = await otherPage.goto(`/account/orders/${reference}`);
+      expect(response?.status()).toBe(404);
+    } finally {
+      await context.close();
+    }
   });
 
   test('addresses can be added and become the default', async ({ page }) => {

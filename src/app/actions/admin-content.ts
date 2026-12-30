@@ -1,7 +1,14 @@
 'use server';
 
+import { containsDraftPolicyCopy, isPolicyPage } from '@/lib/content/policies';
+
+import {
+  discardProductImage,
+  prepareProductImage,
+} from '@/lib/admin/product-image';
+import { validProductImageSource } from '@/lib/product-image-source';
 import { revalidatePath } from 'next/cache';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@/lib/db';
 import {
@@ -9,6 +16,8 @@ import {
   faqs,
   homepageSections,
   navigationItems,
+  categories,
+  concerns,
   navigationLocationEnum,
   pages,
   publishStatusEnum,
@@ -54,6 +63,11 @@ const optionalDate = z
     message: 'Enter a valid date and time.',
   });
 
+const editorialImageUrl = optionalText(400).refine(
+  (url) => !url || validProductImageSource(url) !== null,
+  'Use a local media path or a supported HTTPS image host.',
+);
+
 const sortOrder = z.coerce.number().int().min(0).max(999);
 
 /** Internal path or absolute URL — never `javascript:` or a bare word. */
@@ -81,7 +95,7 @@ const homepageSectionSchema = z.object({
   description: optionalText(600),
   ctaLabel: optionalText(60),
   ctaHref: hrefSchema,
-  imageUrl: optionalText(400),
+  imageUrl: editorialImageUrl,
   imageAlt: optionalText(200),
   dark: z.boolean(),
   enabled: z.boolean(),
@@ -114,27 +128,103 @@ export async function saveHomepageSection(
   }
 
   const { id, ctaHref, ...rest } = parsed.data;
-  const updated = await db
-    .update(homepageSections)
-    .set({
-      ...rest,
-      ctaHref: ctaHref === '' ? null : ctaHref,
-      updatedAt: new Date(),
-    })
-    .where(eq(homepageSections.id, id))
-    .returning({ id: homepageSections.id });
-
-  if (!updated[0]) return actionError('That section could not be found.');
-
-  await recordAudit({
-    actor,
-    action: 'content.homepage_section_saved',
-    entityType: 'homepage_section',
-    entityId: id,
-    changes: { enabled: { from: null, to: rest.enabled } },
-  });
+  let upload: Awaited<ReturnType<typeof prepareProductImage>>;
+  try {
+    upload = await prepareProductImage(formData.get('imageFile'));
+  } catch (error) {
+    return actionError(
+      error instanceof Error ? error.message : 'Image upload failed.',
+    );
+  }
+  try {
+    const saved = await db.transaction(async (tx) => {
+      const [updated] = await tx
+        .update(homepageSections)
+        .set({
+          ...rest,
+          imageUrl: upload?.url ?? rest.imageUrl,
+          ctaHref: ctaHref || null,
+          updatedAt: new Date(),
+        })
+        .where(eq(homepageSections.id, id))
+        .returning({ id: homepageSections.id });
+      if (!updated) return false;
+      await recordAudit({
+        actor,
+        action: 'content.homepage_section_saved',
+        entityType: 'homepage_section',
+        entityId: id,
+        changes: { enabled: { from: null, to: rest.enabled } },
+        tx,
+      });
+      return true;
+    });
+    if (!saved) {
+      await discardProductImage(upload);
+      return actionError('That section could not be found.');
+    }
+  } catch (error) {
+    await discardProductImage(upload);
+    throw error;
+  }
 
   revalidateStorefront('/');
+  return actionOk();
+}
+
+export async function saveConcernImage(
+  formData: FormData,
+): Promise<ActionResult> {
+  const actor = await requireStaff('content.manage');
+  const parsed = z
+    .object({ id: uuidSchema, imageUrl: editorialImageUrl })
+    .safeParse({
+      id: formData.get('id'),
+      imageUrl: formData.get('imageUrl') ?? '',
+    });
+  if (!parsed.success)
+    return actionError('Check the concern image.', toFieldErrors(parsed.error));
+  let upload: Awaited<ReturnType<typeof prepareProductImage>>;
+  try {
+    upload = await prepareProductImage(formData.get('imageFile'));
+  } catch (error) {
+    return actionError(
+      error instanceof Error ? error.message : 'Image upload failed.',
+    );
+  }
+  const { id, imageUrl } = parsed.data;
+  try {
+    const changed = await db.transaction(async (tx) => {
+      const [before] = await tx
+        .select()
+        .from(concerns)
+        .where(eq(concerns.id, id))
+        .for('update');
+      if (!before) return null;
+      const url = upload?.url ?? imageUrl;
+      await tx
+        .update(concerns)
+        .set({ imageUrl: url })
+        .where(eq(concerns.id, id));
+      await recordAudit({
+        actor,
+        action: 'content.concern_image_saved',
+        entityType: 'concern',
+        entityId: id,
+        changes: { imageUrl: { from: before.imageUrl, to: url } },
+        tx,
+      });
+      return before.slug;
+    });
+    if (!changed) {
+      await discardProductImage(upload);
+      return actionError('That skin concern could not be found.');
+    }
+    revalidateStorefront('/', '/concern', `/concern/${changed}`);
+  } catch (error) {
+    await discardProductImage(upload);
+    throw error;
+  }
   return actionOk();
 }
 
@@ -356,13 +446,36 @@ export async function savePage(formData: FormData): Promise<ActionResult> {
   // left exactly as it is and only the metadata moves.
   const editable = canEditAsText(existing[0].body);
   const body = editable ? textToBlocks(parsed.data.body) : existing[0].body;
+  const policy = isPolicyPage(existing[0].slug);
+  const publishingPolicy = policy && parsed.data.status === 'published';
+  const approvalReference = String(
+    formData.get('policyApprovalReference') ?? '',
+  ).trim();
+  if (publishingPolicy) {
+    if (containsDraftPolicyCopy(body) || parsed.data.requiresLegalReview) {
+      return actionError(
+        'Save this policy as a draft until its review is complete.',
+      );
+    }
+    if (
+      actor.staffRole !== 'owner' ||
+      !approvalReference ||
+      approvalReference.length > 200
+    ) {
+      return actionError(
+        'An owner must provide a policy approval reference to publish this page.',
+      );
+    }
+  }
 
   await db
     .update(pages)
     .set({
       title: parsed.data.title,
       status: parsed.data.status,
-      requiresLegalReview: parsed.data.requiresLegalReview,
+      requiresLegalReview: policy
+        ? !publishingPolicy
+        : parsed.data.requiresLegalReview,
       seoTitle: parsed.data.seoTitle,
       seoDescription: parsed.data.seoDescription,
       body,
@@ -376,6 +489,9 @@ export async function savePage(formData: FormData): Promise<ActionResult> {
     entityType: 'page',
     entityId: parsed.data.id,
     changes: {
+      ...(publishingPolicy
+        ? { policyApprovalReference: { from: null, to: approvalReference } }
+        : {}),
       status: { from: existing[0].status, to: parsed.data.status },
       body: {
         from: blocksToText(existing[0].body).length,
@@ -426,6 +542,23 @@ export async function saveNavigationItem(
   }
 
   const { id, ...row } = parsed.data;
+  if (parsed.data.href.startsWith('/category/')) {
+    const slug = /^\/category\/([a-z0-9-]+)(?:[?#]|$)/.exec(
+      parsed.data.href,
+    )?.[1];
+    const [category] = slug
+      ? await db
+          .select({ id: categories.id })
+          .from(categories)
+          .where(
+            and(eq(categories.slug, slug), eq(categories.status, 'published')),
+          )
+      : [];
+    if (!category)
+      return actionError('Choose a published category for this link.', {
+        href: 'This category path does not resolve to a published category.',
+      });
+  }
 
   if (id === '') {
     const inserted = await db

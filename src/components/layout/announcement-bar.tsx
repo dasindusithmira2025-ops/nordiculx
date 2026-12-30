@@ -36,7 +36,7 @@ export function AnnouncementBar({
 
   return (
     <div data-surface="ink" className="bg-surface text-fg">
-      <div className="page-x mx-auto flex h-9 max-w-(--container-page) items-center justify-center">
+      <div className="page-x mx-auto flex min-h-9 max-w-(--container-page) items-center justify-center py-2 text-center [overflow-wrap:anywhere]">
         {current.href ? (
           <Link
             href={current.href}

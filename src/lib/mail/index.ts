@@ -26,6 +26,8 @@ export type MailMessage = {
   text: string;
   html?: string;
   replyTo?: string;
+  identity?: 'order';
+  messageId?: string;
   attachments?: {
     filename: string;
     content: Buffer;
@@ -43,6 +45,9 @@ function getTransporter(): Transporter | null {
     host: env.SMTP_HOST,
     port: env.SMTP_PORT ?? 1025,
     secure: env.SMTP_SECURE,
+    connectionTimeout: 15_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 30_000,
     // Mailpit accepts unauthenticated connections; real servers will not.
     auth: env.SMTP_USER
       ? { user: env.SMTP_USER, pass: env.SMTP_PASSWORD }
@@ -57,9 +62,7 @@ export async function sendMail(message: MailMessage): Promise<SendResult> {
   if (env.MAIL_DRIVER === 'log') {
     // Deliberately not the message body in full — an email can contain an
     // address and an order's contents, and logs are not a private store.
-    console.warn(
-      `[mail:log] to=${message.to} subject="${message.subject}" (${message.text.length} chars, not sent)`,
-    );
+    console.warn('[mail:log] delivery disabled');
     return { sent: false, reason: 'log driver' };
   }
 
@@ -67,26 +70,32 @@ export async function sendMail(message: MailMessage): Promise<SendResult> {
   if (!transport) return { sent: false, reason: 'no transport configured' };
 
   try {
-    await transport.sendMail({
-      from: env.MAIL_FROM,
+    const result = await transport.sendMail({
+      from:
+        message.identity === 'order'
+          ? (env.MAIL_ORDER_FROM ?? env.MAIL_FROM)
+          : env.MAIL_FROM,
+      messageId: message.messageId,
       to: message.to,
       subject: message.subject,
       text: message.text,
       html: message.html,
-      replyTo: message.replyTo,
+      replyTo:
+        message.replyTo ??
+        (message.identity === 'order'
+          ? (env.MAIL_ORDER_REPLY_TO ?? env.MAIL_GENERAL_INQUIRIES)
+          : undefined),
       attachments: message.attachments?.map((attachment) => ({
         filename: attachment.filename,
         content: attachment.content,
         contentType: attachment.contentType,
       })),
     });
-    return { sent: true };
-  } catch (error) {
-    // Loud, but not fatal. See the note at the top of this file.
-    console.error(
-      `[mail] failed to send "${message.subject}" to ${message.to}:`,
-      error instanceof Error ? error.message : error,
-    );
+    return (result.accepted?.length ?? 0) > 0
+      ? { sent: true }
+      : { sent: false, reason: 'recipient not accepted' };
+  } catch {
+    console.error('[mail] delivery failed');
     return { sent: false, reason: 'send failed' };
   }
 }

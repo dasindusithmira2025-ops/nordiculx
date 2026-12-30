@@ -38,6 +38,110 @@ test.describe('admin product editor', () => {
     await staffSignIn(page);
   });
 
+  test('previews and creates a draft SKU, copies it, then adds a variant', async ({
+    page,
+    context,
+    browserName,
+  }, testInfo) => {
+    await page.goto('/admin/products/new');
+    const brand = page.getByRole('combobox', { name: 'Brand', exact: true });
+    const category = page.getByRole('combobox', {
+      name: 'Category',
+      exact: true,
+    });
+    const preview = page.getByLabel('Provisional SKU');
+    await brand.selectOption({ index: 1 });
+    await expect(preview).toHaveText(/^[A-Z0-9]+-UNC-XXXX-01$/);
+    const original = await preview.textContent();
+    await brand.selectOption({ index: 2 });
+    await category.selectOption({ label: 'Cleansers' });
+    await expect(preview).toHaveText(/^[A-Z0-9]+-CLN-XXXX-01$/);
+    expect(await preview.textContent()).not.toBe(
+      original?.replace('UNC', 'CLN'),
+    );
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(page.viewportSize()!.width);
+    await page.screenshot({
+      path: testInfo.outputPath('add-product-auto-sku.png'),
+      fullPage: true,
+    });
+    await page
+      .getByLabel('Name', { exact: true })
+      .fill('SKU browser fixture ' + testInfo.project.name + ' ' + Date.now());
+    await page.getByLabel('LKR price').fill('broken');
+    await page
+      .getByRole('button', { name: 'Add product', exact: true })
+      .click();
+    await expect(
+      page.getByRole('alert').filter({ hasText: 'valid LKR price' }),
+    ).toBeVisible();
+    await page.getByLabel('LKR price').fill('1250.00');
+    await expect(
+      page.getByRole('combobox', { name: 'Status', exact: true }),
+    ).toHaveValue('draft');
+    const prefix = (await preview.textContent())!.split('-XXXX')[0]!;
+    await page
+      .getByRole('button', { name: 'Add product', exact: true })
+      .click();
+    await expect(page).toHaveURL(/\/admin\/products\/[0-9a-f-]+\/edit$/);
+    const skus = page.locator('[data-variant-sku]');
+    await expect(skus.first()).toHaveText(
+      new RegExp('^' + prefix + '-[0-9]{4,}-01$'),
+    );
+    const saved = (await skus.first().textContent())!;
+    await expect(page.locator('input[name=sku]')).toHaveCount(0);
+    if (browserName === 'chromium') {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+      await page.getByRole('button', { name: 'Copy SKU ' + saved }).focus();
+      await page.keyboard.press('Enter');
+      await expect(page.getByText('SKU copied.')).toBeVisible();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+        saved,
+      );
+    }
+    const summary = page
+      .locator('summary')
+      .filter({ hasText: /^Add a variant$/ });
+    await summary.focus();
+    await page.keyboard.press('Enter');
+    const add = page.locator('details[open] form:has([name=requestToken])');
+    await expect(add).toBeVisible();
+    await add.getByRole('textbox', { name: 'Variant name' }).fill('200 ml');
+    await add
+      .getByRole('textbox', { name: 'Price (LKR)', exact: true })
+      .fill('1500.00');
+    await add.getByRole('button', { name: 'Add variant' }).click();
+    await expect(skus).toHaveCount(2);
+    await expect(skus).toContainText([saved, saved.replace(/01$/, '02')]);
+    await page
+      .getByRole('textbox', { name: 'Subtitle', exact: true })
+      .fill('SKU stays the same');
+    await page
+      .getByRole('button', { name: 'Save product', exact: true })
+      .click();
+    await expect(
+      page
+        .locator('form:has([name=slug])')
+        .getByText('Saved.', { exact: true }),
+    ).toBeVisible();
+    await page.reload();
+    await expect(skus).toContainText([saved, saved.replace(/01$/, '02')]);
+    await skus.first().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: testInfo.outputPath('variant-sku.png') });
+  });
+
+  test('shows a seeded legacy SKU exactly', async ({ page }) => {
+    await page.goto('/admin/products?q=HAL-SCO-100');
+    const product = page.locator('tr').filter({ hasText: 'HAL-SCO-100' });
+    await product.locator('a[href$="/edit"]').first().click();
+    await expect(
+      page
+        .locator('[data-variant-sku]')
+        .getByText('HAL-SCO-100', { exact: true }),
+    ).toBeVisible();
+  });
+
   test('a product row opens the full editor, not a price box', async ({
     page,
   }) => {
@@ -50,7 +154,7 @@ test.describe('admin product editor', () => {
       'Beauty data',
       'Search',
       'Variants, pricing and stock',
-      'Media',
+      'Photos & video',
     ]) {
       await expect(
         page.getByRole('heading', { name: heading, exact: true }),
@@ -88,7 +192,7 @@ test.describe('admin product editor', () => {
       .fill('Apply to clean skin at night.');
     await page.getByRole('button', { name: /^save product$/i }).click();
 
-    await expect(page.getByText('Saved.')).toBeVisible();
+    await expect(page.getByText('Saved.', { exact: true })).toBeVisible();
 
     // The reload is the assertion. A form that clears its own error and shows
     // a tick proves nothing about what reached the database.
@@ -130,7 +234,7 @@ test.describe('admin product editor', () => {
   }) => {
     const url = await openFirstProduct(page);
 
-    const variant = page.locator('form:has([name="sku"])').first();
+    const variant = page.locator('form:has([data-variant-sku])').first();
     await variant.locator('[name="price"]').fill('123.00');
     await variant.locator('[name="onHand"]').fill('77');
     await variant.getByRole('button', { name: /^save$/i }).click();
@@ -138,7 +242,7 @@ test.describe('admin product editor', () => {
     await expect(variant.getByText('Saved.')).toBeVisible();
 
     await page.goto(url);
-    const reloaded = page.locator('form:has([name="sku"])').first();
+    const reloaded = page.locator('form:has([data-variant-sku])').first();
     await expect(reloaded.locator('[name="price"]')).toHaveValue('123.00');
     await expect(reloaded.locator('[name="onHand"]')).toHaveValue('77');
 
@@ -153,7 +257,7 @@ test.describe('admin product editor', () => {
   test('a sale price above the regular price is refused', async ({ page }) => {
     await openFirstProduct(page);
 
-    const variant = page.locator('form:has([name="sku"])').first();
+    const variant = page.locator('form:has([data-variant-sku])').first();
     await variant.locator('[name="price"]').fill('50.00');
     await variant.locator('[name="salePrice"]').fill('80.00');
     await variant.getByRole('button', { name: /^save$/i }).click();

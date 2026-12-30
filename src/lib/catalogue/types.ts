@@ -26,6 +26,7 @@ export type VariantView = {
   isDefault: boolean;
   /** Sellable units: onHand − reserved. Never negative. */
   available: number;
+  preorderOnly: boolean;
   inStock: boolean;
   lowStock: boolean;
 };
@@ -55,6 +56,7 @@ export type ProductCardView = {
   discountPercent: number;
   ratingAverage: number;
   ratingCount: number;
+  preorder: 'only' | 'some' | null;
   inStock: boolean;
   lowStock: boolean;
   isNew: boolean;

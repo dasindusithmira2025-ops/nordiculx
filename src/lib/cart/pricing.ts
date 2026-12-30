@@ -1,4 +1,4 @@
-import { capDiscount, percentOf } from '@/lib/money';
+import { capDiscount, formatMoney, percentOf } from '@/lib/money';
 import type { PromotionScope, PromotionType } from '@/lib/db/schema';
 
 /**
@@ -311,3 +311,8 @@ export const STANDARD_SHIPPING: ShippingRate = {
   amount: 45_000,
   freeAboveSubtotal: 1_500_000,
 };
+
+export const FREE_DELIVERY_MESSAGE =
+  STANDARD_SHIPPING.freeAboveSubtotal === null
+    ? 'Standard delivery is calculated at checkout.'
+    : `Complimentary standard delivery from ${formatMoney(STANDARD_SHIPPING.freeAboveSubtotal)} after discounts.`;

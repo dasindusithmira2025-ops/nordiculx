@@ -1,4 +1,5 @@
 import { expect, type Page } from '@playwright/test';
+import { createCustomerFixture, signInCustomer } from './customer-fixtures';
 
 /**
  * Catalogue fixtures resolved from the running storefront, not hard-coded.
@@ -97,23 +98,15 @@ export async function addToBag(page: Page, slug?: string) {
 }
 
 /**
- * Registers and signs in a fresh customer. Checkout requires an account, and a
- * new one per test keeps parallel workers from sharing a bag or saved address.
+ * Signs in a fresh fixture customer. Checkout and promotion cases keep their
+ * own bag and addresses without consuming the registration endpoint's budget.
  */
-export async function registerCustomer(page: Page) {
-  await page.goto('/account/register');
-  await page.getByLabel('First name').fill('Amaya');
-  await page.getByLabel('Last name').fill('Perera');
-  await page
-    .getByLabel('Email address')
-    .fill(`e2e.${Math.random().toString(36).slice(2, 10)}@example.com`);
-  await page.getByLabel('Password').fill('a-long-enough-passphrase');
-  await page.getByRole('button', { name: /create account/i }).click();
-  await expect(page).not.toHaveURL(/\/account\/register/);
+export async function signInFreshCustomer(page: Page) {
+  await signInCustomer(page, await createCustomerFixture());
 }
 
 /**
- * Places a real order as a freshly registered customer and returns its
+ * Places a real order as a dedicated customer and returns its
  * reference.
  *
  * Admin specs used to reach for whatever orders the seed happened to leave
@@ -122,7 +115,7 @@ export async function registerCustomer(page: Page) {
  * dataset free of fixtures.
  */
 export async function placeOrder(page: Page, email: string) {
-  await registerCustomer(page);
+  await signInFreshCustomer(page);
   await addToBag(page);
   await page.goto('/checkout');
   await page.getByLabel('Email address').fill(email);

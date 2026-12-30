@@ -1,8 +1,11 @@
 'use client';
 
 import { useActionState, useEffect, useState, type ReactNode } from 'react';
+import Link from 'next/link';
 import { deleteBrand, saveBrand } from '@/app/actions/admin-brands';
 import { adminField, Cell } from '@/components/admin/admin-ui';
+import { PhotoInput } from '@/components/admin/photo-input';
+import { BrandLogo } from '@/components/catalogue/brand-logo';
 import { Button } from '@/components/ui/button';
 import type { ActionResult } from '@/lib/validation';
 
@@ -14,6 +17,9 @@ export type BrandFormValues = {
   description: string;
   story: string;
   logoUrl: string;
+  logoAlt: string;
+  logoHidden: boolean;
+  skuCode: string;
   heroImageUrl: string;
   originCountry: string;
   status: string;
@@ -76,13 +82,27 @@ export function BrandForm({
   isNew: boolean;
 }) {
   const [dirty, setDirty] = useState(false);
-  const [logoPreview, setLogoPreview] = useState(values.logoUrl);
+  const [brandId, setBrandId] = useState(values.id);
+  const [logoUrl, setLogoUrl] = useState(values.logoUrl);
+  const [logoHidden, setLogoHidden] = useState(values.logoHidden);
+  const [uploadPreview, setUploadPreview] = useState('');
+  useEffect(
+    () => () => {
+      if (uploadPreview) URL.revokeObjectURL(uploadPreview);
+    },
+    [uploadPreview],
+  );
   const [state, formAction, pending] = useActionState<
-    ActionResult<{ id: string }> | null,
+    ActionResult<{ id: string; logoUrl: string | null }> | null,
     FormData
   >(async (_previous, formData) => {
     const result = await saveBrand(formData);
-    if (result.ok) setDirty(false);
+    if (result.ok) {
+      setDirty(false);
+      setBrandId(result.data.id);
+      setUploadPreview('');
+      setLogoUrl(result.data?.logoUrl ?? '');
+    }
     return result;
   }, null);
 
@@ -102,7 +122,7 @@ export function BrandForm({
       onChange={() => setDirty(true)}
       className="max-w-5xl space-y-8"
     >
-      <input type="hidden" name="id" value={values.id} />
+      <input type="hidden" name="id" value={brandId} />
 
       <Section
         title="Identity"
@@ -169,6 +189,38 @@ export function BrandForm({
       >
         <div className="grid gap-5 lg:grid-cols-2">
           <Cell
+            label="Brand SKU code"
+            hint={
+              error('skuCode') ??
+              'Used for future SKU allocations. Leave blank to keep the assigned code.'
+            }
+          >
+            <input
+              name="skuCode"
+              maxLength={12}
+              defaultValue={values.skuCode}
+              className={adminField}
+            />
+          </Cell>
+          <Cell
+            label="Upload logo"
+            hint={error('logoFile') ?? 'JPEG, PNG or WebP. Maximum 8 MB.'}
+          >
+            <div
+              onChange={(event) => {
+                const file = (event.target as HTMLInputElement).files?.[0];
+                setUploadPreview(file ? URL.createObjectURL(file) : '');
+                if (file) setLogoHidden(false);
+              }}
+            >
+              <PhotoInput
+                name="logoFile"
+                accept="image/jpeg,image/png,image/webp"
+                className={adminField}
+              />
+            </div>
+          </Cell>
+          <Cell
             label="Logo URL"
             hint={
               error('logoUrl') ??
@@ -178,30 +230,45 @@ export function BrandForm({
             <input
               name="logoUrl"
               maxLength={500}
-              defaultValue={values.logoUrl}
+              value={logoUrl}
               aria-label="Logo URL"
-              onChange={(event) => setLogoPreview(event.target.value)}
+              onChange={(event) => {
+                setLogoUrl(event.target.value);
+                setLogoHidden(false);
+              }}
               className={adminField}
             />
-            {logoPreview ? (
-              <div className="border-line mt-4 flex h-24 items-center justify-center border p-4">
-                {/* Admin previews may point at a user-managed local or remote asset. */}
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={logoPreview}
-                  alt="Brand logo preview"
-                  className="max-h-16 max-w-full object-contain"
-                  onError={(event) => {
-                    event.currentTarget.style.opacity = '0.25';
-                  }}
-                />
-              </div>
-            ) : (
-              <div className="border-line text-fg-subtle mt-4 flex h-24 items-center justify-center border text-xs">
-                Logo preview
-              </div>
-            )}
+            <div className="border-line mt-4 flex h-24 items-center justify-center border p-4">
+              <BrandLogo
+                slug={values.slug}
+                name={values.name || 'Brand name'}
+                logoUrl={uploadPreview || logoUrl}
+                logoAlt="Brand logo preview"
+                logoHidden={logoHidden}
+                stage={64}
+              />
+            </div>
           </Cell>
+          <Cell
+            label="Logo alternative text"
+            hint={error('logoAlt') ?? 'Defaults to the brand name.'}
+          >
+            <input
+              name="logoAlt"
+              defaultValue={values.logoAlt}
+              maxLength={160}
+              className={adminField}
+            />
+          </Cell>
+          <label className="text-fg flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              name="logoHidden"
+              checked={logoHidden}
+              onChange={(event) => setLogoHidden(event.target.checked)}
+            />
+            Remove logo and display the brand name
+          </label>
           <Cell
             label="Hero image URL"
             hint={
@@ -317,9 +384,21 @@ export function BrandForm({
 
       <div className="flex flex-wrap items-center gap-4">
         <Button type="submit" loading={pending}>
-          {isNew ? 'Create brand' : 'Save brand'}
+          {isNew && !brandId ? 'Create brand' : 'Save brand'}
         </Button>
-        {state?.ok ? <p className="text-fg-muted text-sm">Saved.</p> : null}
+        {state?.ok ? (
+          <p role="status" className="text-fg-muted text-sm">
+            Saved.
+          </p>
+        ) : null}
+        {isNew && brandId ? (
+          <Link
+            className="link-underline text-sm"
+            href={`/admin/brands/${brandId}/edit`}
+          >
+            Edit brand
+          </Link>
+        ) : null}
         {state && !state.ok ? (
           <p role="alert" className="text-accent text-sm">
             {state.error}

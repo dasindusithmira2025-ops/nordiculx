@@ -83,6 +83,11 @@ export async function search(
              @@ plainto_tsquery('english', ${query})
            OR p.name ILIKE ${like}
            OR b.name ILIKE ${like}
+           OR EXISTS (
+             SELECT 1 FROM product_variants pv
+             WHERE pv.product_id = p.id AND pv.status = 'published'
+               AND pv.deleted_at IS NULL AND pv.sku ILIKE ${like}
+           )
          )
        ORDER BY rank DESC, (p.name ILIKE ${prefix}) DESC, p.featured DESC, p.name
        LIMIT ${productLimit}

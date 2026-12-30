@@ -29,6 +29,9 @@ export default async function EditBrandPage({
     description: brand.description ?? '',
     story: brand.story ?? '',
     logoUrl: brand.logoUrl ?? '',
+    logoAlt: brand.logoAlt ?? '',
+    logoHidden: brand.logoHidden,
+    skuCode: brand.skuCode,
     heroImageUrl: brand.heroImageUrl ?? '',
     originCountry: brand.originCountry ?? '',
     status: brand.status,
@@ -47,7 +50,10 @@ export default async function EditBrandPage({
         description={`${brand.products} linked catalogue product${brand.products === 1 ? '' : 's'}. Changes revalidate the storefront immediately.`}
         actions={
           <div className="flex gap-4 text-xs">
-            <Link href={`/brands/${brand.slug}`} className="text-fg link-underline">
+            <Link
+              href={`/brands/${brand.slug}`}
+              className="text-fg link-underline"
+            >
               View storefront
             </Link>
             <Link href="/admin/brands" className="text-fg link-underline">
@@ -61,7 +67,8 @@ export default async function EditBrandPage({
         <DeleteBrandForm id={brand.id} name={brand.name} />
       ) : (
         <p className="border-line text-fg-subtle max-w-5xl border-t pt-6 text-xs">
-          This brand cannot be deleted because products depend on it. Set its status to archived when it should leave the storefront.
+          This brand cannot be deleted because products depend on it. Set its
+          status to archived when it should leave the storefront.
         </p>
       )}
     </div>

@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, type ReactNode } from 'react';
+import { startTransition, useActionState, type ReactNode } from 'react';
 import {
   bulkEditProducts,
   createProduct,
@@ -66,14 +66,30 @@ export function BulkProductForm({ children }: { children: ReactNode }) {
 }
 
 /** Keeps entered product details visible if creation is rejected. */
-export function CreateProductForm({ children }: { children: ReactNode }) {
+export function CreateProductForm({
+  children,
+  requestToken,
+}: {
+  children: ReactNode;
+  requestToken: string;
+}) {
   const [state, formAction, pending] = useActionState<
     ActionResult | null,
     FormData
   >(async (_previous, formData) => createProduct(formData), null);
 
   return (
-    <form action={formAction} className="mt-5 grid gap-4 md:grid-cols-2">
+    <form
+      action={formAction}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (pending) return;
+        const data = new FormData(event.currentTarget);
+        startTransition(() => formAction(data));
+      }}
+      className="mt-5 grid gap-4 md:grid-cols-[repeat(2,minmax(0,1fr))]"
+    >
+      <input type="hidden" name="requestToken" value={requestToken} />
       {children}
       <div className="flex flex-wrap items-center gap-3 md:col-span-2">
         <Button type="submit" disabled={pending}>

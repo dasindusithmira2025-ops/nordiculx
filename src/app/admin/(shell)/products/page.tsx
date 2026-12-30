@@ -3,7 +3,6 @@ import Link from 'next/link';
 import { can, requireStaff } from '@/lib/auth';
 import {
   getAdminProductFacets,
-  getAdminProductReferences,
   getRecentInventoryMovements,
   listProductsForAdmin,
   type AdminProductFilters,
@@ -68,10 +67,9 @@ export default async function AdminProductsPage({
   const params = await searchParams;
   const filters = parseFilters(params);
 
-  const [products, facets, refs, movements] = await Promise.all([
+  const [products, facets, movements] = await Promise.all([
     listProductsForAdmin(filters),
     getAdminProductFacets(),
-    getAdminProductReferences(),
     getRecentInventoryMovements(12),
   ]);
 
@@ -98,6 +96,14 @@ export default async function AdminProductsPage({
                   className="bg-fg text-surface mr-4 inline-flex rounded-md px-4 py-2 text-sm font-semibold"
                 >
                   Add product
+                </Link>
+              ) : null}
+              {canCreate ? (
+                <Link
+                  href="/admin/products/categories"
+                  className="text-fg link-underline mr-4"
+                >
+                  Category SKU codes
                 </Link>
               ) : null}
               <Link href="/admin/brands" className="text-fg link-underline">
@@ -404,6 +410,9 @@ export default async function AdminProductsPage({
                     <td className="py-4 align-top">
                       <div className="space-y-2">
                         <StatusBadge status={product.variantStatus} />
+                        {product.preorderOnly ? (
+                          <Badge tone="neutral">Pre-order Only</Badge>
+                        ) : null}
                         <select
                           form={formId}
                           name="status"
@@ -456,7 +465,8 @@ export default async function AdminProductsPage({
                         {product.available}
                       </p>
                       <p className="text-fg-subtle mt-1 text-xs">
-                        {product.onHand} on hand · {product.reserved} reserved
+                        {product.onHand} on hand · {product.reserved} held ·{' '}
+                        {product.committed} committed
                       </p>
                       {product.lowStock ? (
                         <div className="mt-2">

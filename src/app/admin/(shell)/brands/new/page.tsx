@@ -1,7 +1,10 @@
 import Link from 'next/link';
 import { requireStaff } from '@/lib/auth';
 import { PageHeader } from '@/components/admin/admin-ui';
-import { BrandForm, type BrandFormValues } from '@/components/admin/brands/brand-form';
+import {
+  BrandForm,
+  type BrandFormValues,
+} from '@/components/admin/brands/brand-form';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,6 +16,9 @@ const emptyBrand: BrandFormValues = {
   description: '',
   story: '',
   logoUrl: '',
+  logoAlt: '',
+  logoHidden: false,
+  skuCode: '',
   heroImageUrl: '',
   originCountry: '',
   status: 'draft',

@@ -48,9 +48,16 @@ export type PaymentRequest = {
   customerPhone: string | null;
   customerFirstName: string;
   customerLastName: string;
+  shippingAddress?: {
+    line1: string;
+    line2?: string | null;
+    city: string;
+    country: string;
+  };
   returnUrl: string;
   cancelUrl: string;
   notifyUrl: string;
+  reservationExpiresAt?: Date;
 };
 
 /** Major units, two decimals — the format PayHere signs and expects. */
@@ -144,6 +151,16 @@ export async function createPaymentIntent(
       last_name: request.customerLastName,
       email: request.customerEmail,
       phone: request.customerPhone ?? '',
+      address: request.shippingAddress
+        ? [request.shippingAddress.line1, request.shippingAddress.line2]
+            .filter(Boolean)
+            .join(', ')
+        : '',
+      city: request.shippingAddress?.city ?? '',
+      country:
+        request.shippingAddress?.country === 'LK'
+          ? 'Sri Lanka'
+          : (request.shippingAddress?.country ?? ''),
       hash: payhereCheckoutHash({
         merchantId,
         reference: request.reference,
@@ -162,6 +179,7 @@ export type NotificationResult =
       providerReference: string | null;
       status: 'paid' | 'failed' | 'pending';
       amount: string;
+      currency: string;
       method: string | null;
     }
   | { valid: false; reason: string };
@@ -238,6 +256,7 @@ export function verifyNotification(
     providerReference: params.payment_id ?? null,
     status: statusFromCode(statusCode),
     amount,
+    currency,
     method: params.method ?? null,
   };
 }

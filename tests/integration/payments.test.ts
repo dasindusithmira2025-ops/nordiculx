@@ -1,7 +1,7 @@
+import './use-isolated-database';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-let available = false;
 let database: typeof import('@/lib/db').db;
 let connection: typeof import('@/lib/db').sql;
 let schema: typeof import('@/lib/db/schema');
@@ -9,27 +9,17 @@ let confirmPayment: typeof import('@/lib/checkout/confirm-payment').confirmPayme
 let cancelExpiredPayment: typeof import('@/lib/checkout/cancel-payment').cancelExpiredPayment;
 
 beforeAll(async () => {
-  try {
-    const dbModule = await import('@/lib/db');
-    database = dbModule.db;
-    connection = dbModule.sql;
-    await database.execute((await import('drizzle-orm')).sql`SELECT 1`);
-    schema = await import('@/lib/db/schema');
-    ({ confirmPayment } = await import('@/lib/checkout/confirm-payment'));
-    ({ cancelExpiredPayment } = await import('@/lib/checkout/cancel-payment'));
-    available = true;
-  } catch {
-    available = false;
-  }
+  const dbModule = await import('@/lib/db');
+  database = dbModule.db;
+  connection = dbModule.sql;
+  await database.execute((await import('drizzle-orm')).sql`SELECT 1`);
+  schema = await import('@/lib/db/schema');
+  ({ confirmPayment } = await import('@/lib/checkout/confirm-payment'));
+  ({ cancelExpiredPayment } = await import('@/lib/checkout/cancel-payment'));
 });
 
 describe('payment confirmation transaction', () => {
   it('confirms a verified payment exactly once without duplicating ledger rows', async () => {
-    if (!available) {
-      console.warn('skipped (no database): payment confirmation transaction');
-      return;
-    }
-
     const orderId = randomUUID();
     const reference = `NL-TEST-${randomUUID().slice(0, 8).toUpperCase()}`;
     const address = {
@@ -138,11 +128,6 @@ describe('payment confirmation transaction', () => {
   });
 
   it('releases an expired checkout reservation and its ledger exactly once', async () => {
-    if (!available) {
-      console.warn('skipped (no database): expired payment release');
-      return;
-    }
-
     const { eq, sql } = await import('drizzle-orm');
     const candidates = await database
       .select({
@@ -156,10 +141,8 @@ describe('payment confirmation transaction', () => {
       )
       .limit(1);
     const inventory = candidates[0];
-    if (!inventory) {
-      console.warn('skipped (no available inventory): expired payment release');
-      return;
-    }
+    if (!inventory)
+      throw new Error('Missing seeded inventory for expired payment release.');
 
     const orderId = randomUUID();
     const reference = `NL-EXPIRE-${randomUUID().slice(0, 6).toUpperCase()}`;
@@ -246,11 +229,6 @@ describe('payment confirmation transaction', () => {
   });
 
   it('keeps a cancelled order cancelled when its payment arrives late', async () => {
-    if (!available) {
-      console.warn('skipped (no database): late payment on cancelled order');
-      return;
-    }
-
     const { eq } = await import('drizzle-orm');
     const orderId = randomUUID();
     const reference = `NL-LATE-${randomUUID().slice(0, 8).toUpperCase()}`;
@@ -314,5 +292,5 @@ describe('payment confirmation transaction', () => {
 });
 
 afterAll(async () => {
-  if (available && connection) await connection.end();
+  if (connection) await connection.end();
 });

@@ -26,6 +26,25 @@ const optionalUrl = z.preprocess(
   z.url().optional(),
 );
 
+const mailbox = z.email();
+const sender = z
+  .string()
+  .trim()
+  .max(250)
+  .refine((value) => {
+    if (/[\r\n]/.test(value)) return false;
+    const parts = /^[^<>,]+ <([^<>]+)>$/.exec(value);
+    return mailbox.safeParse(parts?.[1] ?? value).success;
+  }, 'Enter a single email address, optionally with a display name.');
+const optionalMailbox = z.preprocess(
+  (value) => (value === '' ? undefined : value),
+  mailbox.optional(),
+);
+const optionalSender = z.preprocess(
+  (value) => (value === '' ? undefined : value),
+  sender.optional(),
+);
+
 const serverSchema = z.object({
   NODE_ENV: z
     .enum(['development', 'test', 'production'])
@@ -73,7 +92,11 @@ const serverSchema = z.object({
 
   // --- mail --------------------------------------------------------------
   MAIL_DRIVER: z.enum(['log', 'smtp']).default('log'),
-  MAIL_FROM: z.string().default('Nordic Lux <thenordiclux@gmail.com>'),
+  MAIL_FROM: sender.default('Nordic Lux <thenordiclux@gmail.com>'),
+  MAIL_GENERAL_INQUIRIES: mailbox.default('info@thenordiclux.com'),
+  MAIL_ORDER_FROM: optionalSender,
+  MAIL_ORDER_REPLY_TO: optionalMailbox,
+  MAIL_INTERNAL_ORDERS_TO: optionalMailbox,
   SMTP_HOST: z.string().optional(),
   SMTP_PORT: z.coerce.number().int().optional(),
   SMTP_USER: z.string().optional(),
@@ -83,6 +106,12 @@ const serverSchema = z.object({
   // --- payments ----------------------------------------------------------
   // `mock` is a development-only provider. Production must name a real one.
   PAYMENT_DRIVER: z.enum(['mock', 'payhere', 'stripe']).default('mock'),
+  CHECKOUT_RESERVATION_MINUTES: z.coerce
+    .number()
+    .int()
+    .min(5)
+    .max(120)
+    .default(15),
   PAYHERE_MERCHANT_ID: z.string().optional(),
   PAYHERE_MERCHANT_SECRET: z.string().optional(),
   PAYHERE_SANDBOX: bool,

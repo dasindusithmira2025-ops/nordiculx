@@ -1,0 +1,64 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  application:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: synthetic
+          POSTGRES_PASSWORD: synthetic
+          POSTGRES_DB: nordiclux_integration
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U synthetic"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgres://synthetic:synthetic@127.0.0.1:55432/nordiclux_integration
+      NORDICLUX_INTEGRATION_DATABASE_URL: postgres://synthetic:synthetic@127.0.0.1:55432/nordiclux_integration
+      NORDICLUX_SKU_UPGRADE_DATABASE_URL: postgres://synthetic:synthetic@127.0.0.1:55432/nordiclux_upgrade
+      NORDICLUX_E2E_DATABASE_URL: postgres://synthetic:synthetic@127.0.0.1:55432/nordiclux_e2e
+      SESSION_SECRET: synthetic_ci_session_secret_not_for_deployment
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci --include=optional
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npx drizzle-kit check
+      - run: npm run db:migrate
+      - run: npm run db:seed -- --skip-demo-media-generation --quiet-credentials
+      - name: Prepare disposable SKU upgrade database
+        run: |
+          docker exec "${{ job.services.postgres.id }}" createdb -U synthetic nordiclux_upgrade
+      - run: npm run test:integration
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium webkit
+      - run: npm run test:e2e
+
+  dependencies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm run audit:dependencies

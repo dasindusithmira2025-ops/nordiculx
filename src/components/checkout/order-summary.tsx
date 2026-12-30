@@ -52,7 +52,10 @@ export function CheckoutSummary({ cart }: { cart: CartView }) {
 
             <div className="min-w-0 flex-1">
               <p className="eyebrow text-fg-subtle">{line.brandName}</p>
-              <p className="text-fg mt-0.5 text-sm">{line.productName}</p>
+              <p className="text-fg mt-0.5 text-sm">
+                {line.productName}
+                {line.preorderOnly ? ' · Pre-order Only' : ''}
+              </p>
               <p className="text-fg-subtle mt-0.5 text-xs">
                 {line.variantName}
               </p>

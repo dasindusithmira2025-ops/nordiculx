@@ -1,5 +1,7 @@
+import { EditorialImage } from '@/components/home/editorial-image';
 import Image from 'next/image';
 import Link from 'next/link';
+import { FREE_DELIVERY_MESSAGE } from '@/lib/cart/pricing';
 import { cn } from '@/lib/cn';
 import type { ProductCardView } from '@/lib/catalogue/types';
 import { BrandLogo } from '@/components/catalogue/brand-logo';
@@ -132,7 +134,7 @@ export function ConcernGrid({
                     rather than opening with an empty grey band. */}
                 {concern.imageUrl ? (
                   <div className="bg-surface-sunken relative aspect-[16/10] overflow-hidden">
-                    <Image
+                    <EditorialImage
                       src={concern.imageUrl}
                       alt=""
                       fill
@@ -288,6 +290,8 @@ export function BrandMarquee({
     name: string;
     tagline: string | null;
     logoUrl: string | null;
+    logoAlt: string | null;
+    logoHidden: boolean;
   }[];
 }) {
   if (brands.length === 0) return null;
@@ -323,6 +327,8 @@ export function BrandMarquee({
                 slug={brand.slug}
                 name={brand.name}
                 logoUrl={brand.logoUrl}
+                logoAlt={brand.logoAlt}
+                logoHidden={brand.logoHidden}
               />
               {brand.tagline ? (
                 <span className="text-fg-subtle text-xs">{brand.tagline}</span>
@@ -437,7 +443,7 @@ export function AssuranceRow({ title }: { title?: string | null }) {
     {
       icon: <TruckIcon width={20} height={20} />,
       title: 'Island-wide delivery',
-      body: 'Complimentary over $100. Tracked from our Weboda studio to your door.',
+      body: FREE_DELIVERY_MESSAGE,
     },
     {
       icon: <LeafIcon width={20} height={20} />,

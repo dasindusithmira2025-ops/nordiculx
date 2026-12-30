@@ -175,6 +175,13 @@ export function ProductDetail({
             />
           </div>
 
+          {variant?.preorderOnly ? (
+            <p className="text-signal-warning mt-3 text-xs">
+              <strong>Pre-order Only.</strong> Online ordering is currently
+              unavailable.
+            </p>
+          ) : null}
+
           {/* Size / variant selection */}
           {product.variants.length > 1 ? (
             <fieldset className="mt-8">
@@ -193,11 +200,12 @@ export function ProductDetail({
                     className={cn(
                       'relative inline-flex items-center border px-4 py-2.5 text-sm transition-colors',
                       'focus-within:outline-focus focus-within:outline focus-within:outline-2 focus-within:outline-offset-2',
-                      v.inStock ? 'cursor-pointer' : 'cursor-not-allowed',
+                      'cursor-pointer',
                       v.id === variantId
                         ? 'border-fg bg-fg text-surface'
                         : 'border-line-strong text-fg hover:border-fg',
                       !v.inStock &&
+                        !v.preorderOnly &&
                         'text-fg-subtle border-line line-through opacity-50',
                     )}
                   >
@@ -206,7 +214,6 @@ export function ProductDetail({
                       name="variant"
                       value={v.id}
                       checked={v.id === variantId}
-                      disabled={!v.inStock}
                       onChange={() => {
                         setVariantId(v.id);
                         setQuantity(1);
@@ -216,6 +223,7 @@ export function ProductDetail({
                       className="sr-only"
                     />
                     {v.name}
+                    {v.preorderOnly ? ' (Pre-order Only)' : ''}
                   </label>
                 ))}
               </div>
@@ -224,7 +232,7 @@ export function ProductDetail({
 
           {/* Stock line */}
           <p className="mt-6 text-xs">
-            {!variant ? null : variant.inStock ? (
+            {!variant || variant.preorderOnly ? null : variant.inStock ? (
               variant.lowStock ? (
                 <span className="text-signal-warning">
                   Only {variant.available} left
@@ -257,7 +265,13 @@ export function ProductDetail({
               onClick={onAdd}
               className="flex-1"
             >
-              {added ? 'Added to bag' : buyable ? 'Add to bag' : 'Out of stock'}
+              {added
+                ? 'Added to bag'
+                : buyable
+                  ? 'Add to bag'
+                  : variant?.preorderOnly
+                    ? 'Pre-order Only'
+                    : 'Out of stock'}
             </Button>
           </div>
 
@@ -286,8 +300,9 @@ export function ProductDetail({
             {STANDARD_SHIPPING.freeAboveSubtotal !== null ? (
               <p className="text-fg-subtle inline-flex items-center gap-2 text-xs">
                 <TruckIcon width={15} height={15} />
-                Free delivery over{' '}
-                {formatMoney(STANDARD_SHIPPING.freeAboveSubtotal)}
+                Free delivery from{' '}
+                {formatMoney(STANDARD_SHIPPING.freeAboveSubtotal)} after
+                discounts
               </p>
             ) : null}
           </div>

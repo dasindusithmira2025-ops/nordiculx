@@ -134,7 +134,7 @@ export const categories = [
   { slug: 'body-wash', name: 'Body Wash', parent: 'body', sortOrder: 1 },
   { slug: 'body-care', name: 'Body Care', parent: 'body', sortOrder: 2 },
 
-  { slug: 'hair', name: 'Hair', parent: null, sortOrder: 3 },
+  { slug: 'hair', name: 'Hair', parent: 'body', sortOrder: 3 },
   {
     slug: 'shampoo',
     name: 'Shampoo & Conditioner',
@@ -331,7 +331,7 @@ export type SeedProduct = {
   variants: SeedVariant[];
 };
 
-/** Prices are USD in cents. 8900 = $89.00. */
+/** Synthetic catalogue prices in minor LKR units. */
 export const products: SeedProduct[] = [
   {
     slug: 'halvor-cleansing-oil',

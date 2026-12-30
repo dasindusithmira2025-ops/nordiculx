@@ -17,7 +17,7 @@ export function SupportLauncher() {
 
   return (
     <>
-      <div className="fixed right-4 bottom-4 z-30 flex flex-col items-center gap-2 sm:right-5 sm:bottom-5 print:hidden">
+      <div className="flex justify-center gap-3 px-4 py-4 xl:fixed xl:right-4 xl:bottom-5 xl:z-30 xl:flex-col xl:items-center xl:p-0 print:hidden">
         <button
           type="button"
           aria-label="Open live chat"

@@ -47,6 +47,7 @@ export async function POST(request: Request) {
     provider: 'payhere',
     providerReference: verified.providerReference,
     method: verified.method,
+    currency: verified.currency,
     // Provider amounts arrive in major units; the order stores cents.
     amount: Math.round(Number(verified.amount) * 100),
   });

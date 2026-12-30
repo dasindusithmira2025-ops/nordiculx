@@ -5,10 +5,7 @@ import './globals.css';
 
 export const metadata: Metadata = {
   metadataBase: new URL(publicEnv.appUrl),
-  title: {
-    default: 'Nordic Lux — Curated beauty, skincare and wellness',
-    template: '%s | Nordic Lux',
-  },
+  title: 'Nordic Lux — Curated beauty, skincare and wellness',
   description:
     'A curated house of beauty, skincare, fragrance and wellness from small northern studios. Considered products, honestly described.',
   applicationName: 'Nordic Lux',
@@ -17,6 +14,7 @@ export const metadata: Metadata = {
     siteName: 'Nordic Lux',
     locale: 'en_GB',
     url: publicEnv.appUrl,
+    images: ['/media/editorial/hero-primary.webp'],
   },
   twitter: { card: 'summary_large_image' },
   robots: {
@@ -42,7 +40,12 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en" className={fontVariables} suppressHydrationWarning>
+    <html
+      lang="en"
+      className={fontVariables}
+      data-scroll-behavior="smooth"
+      suppressHydrationWarning
+    >
       <body className="bg-surface text-fg min-h-dvh antialiased">
         {/* First tab stop on every page. */}
         <a

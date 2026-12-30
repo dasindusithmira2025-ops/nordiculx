@@ -107,14 +107,22 @@ export async function submitCheckout(
   if (cart.lines.length === 0) {
     return actionError('Your bag is empty.');
   }
+  if (cart.lines.some((line) => line.preorderOnly)) {
+    revalidatePath('/checkout');
+    return actionError(
+      'Remove Pre-order Only items from your bag before checking out.',
+    );
+  }
   if (cart.hasStockIssues) {
+    revalidatePath('/checkout');
     return actionError(
       'Something in your bag is no longer available in that quantity. Please review it before continuing.',
     );
   }
 
   const placed = await placeOrder({
-    cart,
+    cartId: cart.id,
+    acknowledgedQuote: String(formData.get('checkoutQuote') ?? ''),
     email: parsed.data.email,
     phone: parsed.data.phone,
     shippingAddress: parsed.data.shipping,
@@ -124,7 +132,14 @@ export async function submitCheckout(
   });
 
   if (!placed.ok) {
+    if (placed.reason === 'cart_changed') {
+      revalidatePath('/checkout');
+      return actionError(
+        'Your bag or total changed. Review the updated order summary, then place your order again to accept it.',
+      );
+    }
     if (placed.reason === 'out_of_stock') {
+      revalidatePath('/checkout');
       return actionError(
         `Sorry — ${placed.unavailable?.join(', ')} sold out while you were checking out. Your bag has not been charged.`,
       );
@@ -144,10 +159,12 @@ export async function submitCheckout(
     intent = await createPaymentIntent({
       orderId: placed.orderId,
       reference: placed.reference,
+      reservationExpiresAt: placed.reservationExpiresAt,
       amount: placed.grandTotal,
       currency: DEFAULT_CURRENCY,
       customerEmail: parsed.data.email,
       customerPhone: parsed.data.phone,
+      shippingAddress: parsed.data.shipping,
       customerFirstName: parsed.data.shipping.recipientName.split(' ')[0] ?? '',
       customerLastName:
         parsed.data.shipping.recipientName.split(' ').slice(1).join(' ') || '-',
@@ -158,32 +175,32 @@ export async function submitCheckout(
           ? `${publicEnv.appUrl}/api/payments/notify`
           : `${publicEnv.appUrl}/api/payments/stripe/webhook`,
     });
-  } catch (error) {
+  } catch {
     // The provider could not be reached, so nobody can pay this order. Cancel
     // it (returning its stock) and reopen the bag, so the customer can simply
     // press the button again instead of finding an "already ordered" bag.
-    console.error(
-      `[checkout] payment could not start for ${placed.reference}:`,
-      error,
-    );
-    await cancelExpiredPayment({
+    console.error(`[checkout] payment could not start for ${placed.reference}`);
+    const cancelled = await cancelExpiredPayment({
       reference: placed.reference,
-      provider: 'pending',
+      provider: paymentProvider,
       providerReference: null,
       eventId: 'payment-start-failed',
     });
-    await reopenCart(cart.id);
+    if (cancelled.ok && cancelled.changed) {
+      await reopenCart(cart.id, placed.orderId);
+    }
     return actionError(
       'We could not reach the payment provider. Nothing has been charged — please try again in a moment.',
     );
   }
 
-  await recordPaymentStarted({
+  const started = await recordPaymentStarted({
     orderId: placed.orderId,
     provider: intent.provider,
     providerReference: intent.providerReference,
     checkoutSessionId: intent.checkoutReference,
   });
+  if (!started) redirect(`/order/${placed.reference}`);
 
   if (intent.status === 'authorised') {
     // The mock driver settles immediately. A real provider stays pending until

@@ -7,6 +7,11 @@ import { z } from 'zod';
 import { db } from '@/lib/db';
 import { brands, products, publishStatusEnum } from '@/lib/db/schema';
 import { requireStaff } from '@/lib/auth';
+import {
+  discardProductImage,
+  prepareProductImage,
+} from '@/lib/admin/product-image';
+import { skuDatabaseConstraint } from '@/lib/catalogue/sku';
 import { diff, recordAudit } from '@/lib/admin/audit';
 import {
   actionError,
@@ -31,7 +36,8 @@ const optionalMediaUrl = (max: number) =>
     .trim()
     .max(max)
     .refine(
-      (value) => value === '' || /^https?:\/\//i.test(value) || /^\/(?!\/)/.test(value),
+      (value) =>
+        value === '' || /^https?:\/\//i.test(value) || /^\/(?!\/)/.test(value),
       'Use an HTTPS URL or a local path such as /media/brands/name.svg.',
     )
     .transform((value) => (value === '' ? null : value));
@@ -44,6 +50,13 @@ const brandSchema = z.object({
   description: optionalText(1600),
   story: optionalText(8000),
   logoUrl: optionalMediaUrl(500),
+  logoAlt: optionalText(160),
+  logoHidden: z.boolean(),
+  skuCode: z
+    .string()
+    .trim()
+    .toUpperCase()
+    .regex(/^[A-Z0-9]{0,12}$/, 'Use up to 12 letters or digits.'),
   heroImageUrl: optionalMediaUrl(500),
   originCountry: optionalText(100),
   status: publishStatusSchema,
@@ -54,7 +67,9 @@ const brandSchema = z.object({
     .trim()
     .transform((value) => (value === '' ? null : Number(value)))
     .refine(
-      (value) => value === null || (Number.isInteger(value) && value >= 1 && value <= 99),
+      (value) =>
+        value === null ||
+        (Number.isInteger(value) && value >= 1 && value <= 99),
       'Use a position from 1 to 99, or leave it blank.',
     ),
   seoTitle: optionalText(200),
@@ -82,9 +97,9 @@ function slugify(value: string) {
     .slice(0, 140);
 }
 
-function parseBrand(formData: FormData):
-  | { ok: true; data: BrandInput }
-  | { ok: false; result: ActionResult } {
+function parseBrand(
+  formData: FormData,
+): { ok: true; data: BrandInput } | { ok: false; result: ActionResult } {
   const parsed = brandSchema.safeParse({
     id: String(formData.get('id') ?? ''),
     name: formData.get('name'),
@@ -93,6 +108,9 @@ function parseBrand(formData: FormData):
     description: formData.get('description') ?? '',
     story: formData.get('story') ?? '',
     logoUrl: formData.get('logoUrl') ?? '',
+    logoAlt: formData.get('logoAlt') ?? '',
+    logoHidden: formData.get('logoHidden') === 'on',
+    skuCode: String(formData.get('skuCode') ?? ''),
     heroImageUrl: formData.get('heroImageUrl') ?? '',
     originCountry: formData.get('originCountry') ?? '',
     status: formData.get('status') ?? 'draft',
@@ -135,6 +153,9 @@ function brandFields(input: BrandInput) {
     description: input.description,
     story: input.story,
     logoUrl: input.logoUrl,
+    logoAlt: input.logoAlt,
+    logoHidden: input.logoHidden,
+    skuCode: input.skuCode,
     heroImageUrl: input.heroImageUrl,
     originCountry: input.originCountry,
     status: input.status,
@@ -159,10 +180,14 @@ function revalidateBrandPaths(slugs: (string | null | undefined)[]) {
 
 export async function saveBrand(
   formData: FormData,
-): Promise<ActionResult<{ id: string }>> {
+): Promise<ActionResult<{ id: string; logoUrl: string | null }>> {
   const actor = await requireStaff('products.manage');
   const parsed = parseBrand(formData);
-  if (!parsed.ok) return parsed.result as ActionResult<{ id: string }>;
+  if (!parsed.ok)
+    return parsed.result as ActionResult<{
+      id: string;
+      logoUrl: string | null;
+    }>;
   const input = parsed.data;
 
   const slugWhere = input.id
@@ -181,88 +206,106 @@ export async function saveBrand(
 
   const before = input.id
     ? (
-        await db
-          .select()
-          .from(brands)
-          .where(eq(brands.id, input.id))
-          .limit(1)
+        await db.select().from(brands).where(eq(brands.id, input.id)).limit(1)
       )[0]
     : null;
   if (input.id && !before) return actionError('Brand not found.');
 
-  const values = {
-    name: input.name,
-    slug: input.slug,
-    tagline: input.tagline,
-    description: input.description,
-    story: input.story,
-    logoUrl: input.logoUrl,
-    heroImageUrl: input.heroImageUrl,
-    originCountry: input.originCountry,
-    status: input.status,
-    featured: input.featured,
-    sortOrder: input.sortOrder,
-    merchandisingRank: input.merchandisingRank,
-    seoTitle: input.seoTitle,
-    seoDescription: input.seoDescription,
-    updatedAt: new Date(),
-  };
+  let upload: Awaited<ReturnType<typeof prepareProductImage>> = null;
+  if (input.logoHidden) {
+    input.logoUrl = null;
+    input.logoAlt = null;
+  } else {
+    try {
+      upload = await prepareProductImage(formData.get('logoFile'));
+    } catch (error) {
+      return actionError('Check the logo upload.', {
+        logoFile:
+          error instanceof Error
+            ? error.message
+            : 'The image could not be uploaded.',
+      });
+    }
+    if (upload) input.logoUrl = upload.url;
+  }
+  // Older forms and blank creation requests keep the database-assigned code.
+  if (before && !input.skuCode) input.skuCode = before.skuCode;
+  const values = { ...brandFields(input), updatedAt: new Date() };
 
   let brandId = input.id;
-  await db.transaction(async (tx) => {
-    if (before) {
-      await tx.update(brands).set(values).where(eq(brands.id, before.id));
+  try {
+    await db.transaction(async (tx) => {
+      if (before) {
+        await tx.update(brands).set(values).where(eq(brands.id, before.id));
+        await recordAudit({
+          actor,
+          action: 'brand.updated',
+          entityType: 'brand',
+          entityId: before.id,
+          changes: diff(
+            {
+              name: before.name,
+              slug: before.slug,
+              tagline: before.tagline,
+              description: before.description,
+              story: before.story,
+              logoUrl: before.logoUrl,
+              logoAlt: before.logoAlt,
+              logoHidden: before.logoHidden,
+              skuCode: before.skuCode,
+              heroImageUrl: before.heroImageUrl,
+              originCountry: before.originCountry,
+              status: before.status,
+              featured: before.featured,
+              sortOrder: before.sortOrder,
+              merchandisingRank: before.merchandisingRank,
+              seoTitle: before.seoTitle,
+              seoDescription: before.seoDescription,
+            },
+            brandFields(input),
+          ),
+          tx,
+        });
+        return;
+      }
+
+      const [created] = await tx
+        .insert(brands)
+        .values(values)
+        .returning({ id: brands.id });
+      brandId = created!.id;
       await recordAudit({
         actor,
-        action: 'brand.updated',
+        action: 'brand.created',
         entityType: 'brand',
-        entityId: before.id,
-        changes: diff(
-          {
-            name: before.name,
-            slug: before.slug,
-            tagline: before.tagline,
-            description: before.description,
-            story: before.story,
-            logoUrl: before.logoUrl,
-            heroImageUrl: before.heroImageUrl,
-            originCountry: before.originCountry,
-            status: before.status,
-            featured: before.featured,
-            sortOrder: before.sortOrder,
-            merchandisingRank: before.merchandisingRank,
-            seoTitle: before.seoTitle,
-            seoDescription: before.seoDescription,
-          },
-          brandFields(input),
-        ),
+        entityId: brandId,
+        changes: {
+          name: { from: null, to: input.name },
+          slug: { from: null, to: input.slug },
+          status: { from: null, to: input.status },
+          logoUrl: { from: null, to: input.logoUrl },
+        },
         tx,
       });
-      return;
-    }
-
-    const [created] = await tx
-      .insert(brands)
-      .values(values)
-      .returning({ id: brands.id });
-    brandId = created!.id;
-    await recordAudit({
-      actor,
-      action: 'brand.created',
-      entityType: 'brand',
-      entityId: brandId,
-      changes: {
-        name: { from: null, to: input.name },
-        slug: { from: null, to: input.slug },
-        status: { from: null, to: input.status },
-        logoUrl: { from: null, to: input.logoUrl },
-      },
-      tx,
     });
-  });
+  } catch (error) {
+    await discardProductImage(upload);
+    const constraint = skuDatabaseConstraint(error);
+    if (constraint === 'brands_sku_code_unique') {
+      return actionError('That brand SKU code is in use.', {
+        skuCode: 'Choose a unique brand SKU code.',
+      });
+    }
+    if (constraint === 'brands_slug_unique') {
+      return actionError('That brand URL is in use.', {
+        slug: 'Choose a different brand URL.',
+      });
+    }
+    throw error;
+  }
 
   revalidateBrandPaths([before?.slug, input.slug]);
-  return actionOk({ id: brandId });
+  return actionOk({ id: brandId, logoUrl: input.logoUrl });
 }
 
 export async function saveBrandMerchandising(
@@ -290,7 +333,10 @@ export async function saveBrandMerchandising(
       featured: formData.get('featured') === 'on',
     });
   if (!parsed.success) {
-    return actionError('Check the merchandising fields.', toFieldErrors(parsed.error));
+    return actionError(
+      'Check the merchandising fields.',
+      toFieldErrors(parsed.error),
+    );
   }
 
   const input = parsed.data;

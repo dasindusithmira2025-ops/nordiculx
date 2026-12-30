@@ -22,8 +22,7 @@ export async function prepareProductImage(
   // React's Node multipart decoder can turn an unnamed part into a generic Blob.
   if (
     file.size === 0 &&
-    (file.name === '' ||
-      (file.name === 'blob' && file.type === 'application/octet-stream'))
+    (!file.name || file.type === 'application/octet-stream')
   ) {
     return null;
   }

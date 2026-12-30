@@ -19,6 +19,7 @@ import {
   targetMediaUrl,
   toMinorUnits,
 } from '../../migration/legacy-nordic-lux/scripts/map';
+import { approveCataloguePrices } from '../../migration/legacy-nordic-lux/scripts/price-approvals';
 
 /**
  * Migration tests.
@@ -54,6 +55,45 @@ const base: LegacyProduct = {
 };
 const map1 = (over: Partial<LegacyProduct> = {}) =>
   mapProduct({ ...base, ...over }, { slugTaken: () => false });
+
+describe('commercial import approval', () => {
+  const product = map1();
+  const approval = {
+    sku: product.variant.sku,
+    approvedProductName: product.product.name,
+    approvedVariantName: product.variant.name,
+    sourceCurrency: 'USD',
+    approvalReference: 'synthetic-review-1',
+    sellingCurrency: 'LKR',
+    approvedPriceMinor: 1999,
+    approvedSalePriceMinor: null,
+  };
+
+  it('preserves an explicitly approved low LKR price without conversion', () => {
+    expect(approveCataloguePrices([product], [approval])[0]).toMatchObject({
+      product: { slug: product.product.slug },
+      variant: { price: 1999, salePrice: null },
+    });
+  });
+
+  it('refuses missing approval, wrong denomination and mismatched identity', () => {
+    expect(() => approveCataloguePrices([product], [])).toThrow(
+      'Commercial price approval required',
+    );
+    expect(() =>
+      approveCataloguePrices(
+        [product],
+        [{ ...approval, sellingCurrency: 'USD' }],
+      ),
+    ).toThrow();
+    expect(() =>
+      approveCataloguePrices(
+        [product],
+        [{ ...approval, approvedVariantName: 'Unknown pack' }],
+      ),
+    ).toThrow('Approved product identity differs');
+  });
+});
 
 describe('parser', () => {
   it('recovers the whole legacy catalogue', () => {

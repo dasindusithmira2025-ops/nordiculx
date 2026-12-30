@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { brands, buyableProduct } from './fixtures';
+import { DEFAULT_CURRENCY } from '../../src/lib/money';
 
 /**
  * The indexable surface.
@@ -25,6 +26,16 @@ test.describe('sitemap and robots', () => {
     expect(xml).not.toContain('/checkout');
     expect(xml).not.toContain('/order/');
     expect(xml).not.toContain('/track/');
+    expect(xml).not.toContain('/privacy</loc>');
+    for (const retired of [
+      '/category/pantry',
+      '/category/tea',
+      '/category/preserves',
+    ]) {
+      expect(xml).not.toContain(`${retired}</loc>`);
+      const redirect = await request.get(retired, { maxRedirects: 0 });
+      expect(redirect.status()).toBe(307);
+    }
   });
 
   test('robots disallows the private areas and points at the sitemap', async ({
@@ -84,7 +95,16 @@ test.describe('structured data', () => {
       (d) => d['@type'] === 'Product',
     );
     expect(product.name).toBe(fixture.name);
-    expect(product.offers.priceCurrency).toBe('USD');
+    expect(product.offers.priceCurrency).toBe(DEFAULT_CURRENCY);
+    for (const image of product.image) {
+      expect(['http:', 'https:']).toContain(new URL(image).protocol);
+      expect(image.match(/https?:\/\//g)).toHaveLength(1);
+    }
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute(
+      'content',
+      /^https?:\/\//,
+    );
+    expect((await page.title()).match(/Nordic Lux/gi) ?? []).toHaveLength(1);
 
     // Markup that disagrees with the page is what earns a penalty.
     await expect(

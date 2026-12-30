@@ -6,7 +6,7 @@ import { useCart } from './cart-provider';
 import { Price } from './price';
 import { QuantityStepper } from './quantity-stepper';
 import { Drawer } from '@/components/ui/overlay';
-import { ButtonLink } from '@/components/ui/button';
+import { Button, ButtonLink } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/display';
 import { AlertIcon, BagIcon, TrashIcon } from '@/components/ui/icons';
 import { formatMoney } from '@/lib/money';
@@ -21,7 +21,7 @@ import { ProductMedia } from './product-media';
  * shipping all come from the same `priceOrder` result that checkout will use,
  * so a customer can never be shown one total and charged another.
  */
-export function CartDrawer() {
+export function CartDrawer({ isSignedIn }: { isSignedIn: boolean }) {
   const { cart, isOpen, closeCart, refresh } = useCart();
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
@@ -41,7 +41,8 @@ export function CartDrawer() {
   const remove = (itemId: string) => {
     setError(null);
     startTransition(async () => {
-      await removeCartItem(itemId);
+      const result = await removeCartItem(itemId);
+      if (!result.ok) setError(result.error);
       await refresh();
     });
   };
@@ -100,17 +101,22 @@ export function CartDrawer() {
               </dl>
             ) : null}
 
-            <ButtonLink
-              href="/checkout"
-              fullWidth
-              size="lg"
-              aria-disabled={cart?.hasStockIssues || undefined}
-              className={
-                cart?.hasStockIssues ? 'pointer-events-none opacity-40' : ''
-              }
-            >
-              Checkout
-            </ButtonLink>
+            {!cart || cart.hasStockIssues || pending ? (
+              <Button fullWidth size="lg" disabled>
+                {isSignedIn ? 'Checkout' : 'Sign in to check out'}
+              </Button>
+            ) : (
+              <ButtonLink
+                href={
+                  isSignedIn ? '/checkout' : '/account/login?next=%2Fcheckout'
+                }
+                onNavigate={closeCart}
+                fullWidth
+                size="lg"
+              >
+                {isSignedIn ? 'Checkout' : 'Sign in to check out'}
+              </ButtonLink>
+            )}
 
             <button
               type="button"
@@ -124,7 +130,10 @@ export function CartDrawer() {
       }
     >
       {/* Free-delivery progress — a genuine incentive, shown only when close. */}
-      {cart && lines.length > 0 && remainingForFreeShipping > 0 ? (
+      {cart &&
+      lines.length > 0 &&
+      cart.pricing.shippingTotal > 0 &&
+      remainingForFreeShipping > 0 ? (
         <p className="border-line bg-surface-raised text-fg-muted border-b px-5 py-3 text-xs">
           Add {formatMoney(remainingForFreeShipping)} more for complimentary
           delivery.
@@ -175,7 +184,7 @@ export function CartDrawer() {
             href="/shop"
             variant="secondary"
             className="mt-8"
-            onClick={closeCart}
+            onNavigate={closeCart}
           >
             Shop all
           </ButtonLink>
@@ -186,7 +195,7 @@ export function CartDrawer() {
             <li key={line.id} className="flex gap-4 p-5">
               <Link
                 href={`/product/${line.slug}`}
-                onClick={closeCart}
+                onNavigate={closeCart}
                 className="block w-20 shrink-0"
               >
                 <ProductMedia
@@ -200,16 +209,17 @@ export function CartDrawer() {
                 <p className="eyebrow text-fg-subtle">{line.brandName}</p>
                 <Link
                   href={`/product/${line.slug}`}
-                  onClick={closeCart}
+                  onNavigate={closeCart}
                   className="text-fg link-underline mt-1 block text-sm"
                 >
                   {line.productName}
+                  {line.preorderOnly ? ' · Pre-order Only' : ''}
                 </Link>
                 <p className="text-fg-muted mt-0.5 text-xs">
                   {line.variantName}
                 </p>
 
-                {line.exceedsStock ? (
+                {line.inStock && line.exceedsStock ? (
                   <p className="text-signal-warning mt-2 text-xs">
                     Only {line.available} left — reduce the quantity to
                     continue.
@@ -217,18 +227,21 @@ export function CartDrawer() {
                 ) : null}
                 {!line.inStock ? (
                   <p className="text-signal-danger mt-2 text-xs">
-                    Now out of stock. Remove it to continue.
+                    {line.sellable
+                      ? 'Now out of stock.'
+                      : 'No longer available.'}{' '}
+                    Remove it to continue.
                   </p>
                 ) : null}
 
-                <div className="mt-3 flex items-center justify-between gap-3">
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                   <QuantityStepper
                     size="sm"
                     value={line.quantity}
-                    max={line.available > 0 ? line.available : 99}
-                    disabled={pending}
+                    max={Math.max(1, line.maxQuantity)}
+                    disabled={pending || !line.inStock}
                     onChange={(next) => update(line.id, next)}
-                    label={`Quantity for ${line.productName}`}
+                    label={`Quantity for ${line.productName}{line.preorderOnly ? ' · Pre-order Only' : ''}`}
                   />
                   <Price
                     amount={line.lineTotal}
@@ -243,8 +256,8 @@ export function CartDrawer() {
                 type="button"
                 onClick={() => remove(line.id)}
                 disabled={pending}
-                aria-label={`Remove ${line.productName} from bag`}
-                className="text-fg-subtle hover:text-fg -mt-1 -mr-1 size-8 shrink-0 self-start transition-colors disabled:opacity-40"
+                aria-label={`Remove ${line.productName}{line.preorderOnly ? ' · Pre-order Only' : ''} from bag`}
+                className="text-fg-subtle hover:text-fg -mt-1 -mr-1 size-11 shrink-0 self-start transition-colors disabled:opacity-40"
               >
                 <TrashIcon width={16} height={16} className="mx-auto" />
               </button>

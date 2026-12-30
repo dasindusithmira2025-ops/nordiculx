@@ -10,6 +10,7 @@ import './load-env';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
+import { readApprovedSkuCodes } from './sku-approved-codes';
 
 const url = process.env.DATABASE_URL;
 if (!url) {
@@ -22,6 +23,8 @@ const client = postgres(url, { max: 1 });
 
 try {
   const started = Date.now();
+  const approved = readApprovedSkuCodes();
+  await client`select set_config('nordiclux.sku_approved_codes', ${JSON.stringify(approved)}, false)`;
   await migrate(drizzle(client), {
     migrationsFolder: './src/lib/db/migrations',
   });

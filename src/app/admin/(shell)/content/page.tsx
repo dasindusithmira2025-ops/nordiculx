@@ -1,9 +1,11 @@
+import { PhotoInput } from '@/components/admin/photo-input';
 import Link from 'next/link';
 import { requireStaff } from '@/lib/auth';
 import {
   listAnnouncements,
   listFaqs,
   listHomepageSections,
+  listConcernImages,
   listNavigationItems,
   listPages,
 } from '@/lib/admin/content';
@@ -14,6 +16,7 @@ import {
   saveAnnouncement,
   saveFaq,
   saveHomepageSection,
+  saveConcernImage,
   saveNavigationItem,
 } from '@/app/actions/admin-content';
 import { navigationLocationEnum } from '@/lib/db/schema';
@@ -40,6 +43,7 @@ import { RowForm } from '@/components/admin/row-form';
 
 const TABS = [
   { value: 'homepage', label: 'Homepage' },
+  { value: 'concerns', label: 'Skin Concerns' },
   { value: 'announcements', label: 'Announcements' },
   { value: 'faq', label: 'FAQ' },
   { value: 'pages', label: 'Pages' },
@@ -103,6 +107,7 @@ export default async function AdminContentPage({
       />
 
       {tab === 'homepage' ? <Homepage /> : null}
+      {tab === 'concerns' ? <ConcernImages /> : null}
       {tab === 'announcements' ? <Announcements /> : null}
       {tab === 'faq' ? <Faq /> : null}
       {tab === 'pages' ? <Pages /> : null}
@@ -112,6 +117,44 @@ export default async function AdminContentPage({
 }
 
 /* --- homepage ------------------------------------------------------------- */
+
+async function ConcernImages() {
+  const rows = await listConcernImages();
+  return (
+    <section aria-label="Skin Concern images" className="space-y-4">
+      {!rows.length ? (
+        <NoRows>No published skin concerns.</NoRows>
+      ) : (
+        rows.map((concern) => (
+          <RowForm
+            key={concern.id}
+            id={concern.id}
+            action={saveConcernImage}
+            className={row}
+          >
+            <h2 className="text-fg mb-4 text-sm font-medium">{concern.name}</h2>
+            <div className="grid gap-4 md:grid-cols-2">
+              <Cell label="Image URL" hint="Clear the URL to remove the image.">
+                <input
+                  name="imageUrl"
+                  defaultValue={concern.imageUrl ?? ''}
+                  className={adminField}
+                />
+              </Cell>
+              <Cell label="Upload image" hint="JPEG, PNG or WebP, up to 8 MB.">
+                <PhotoInput
+                  name="imageFile"
+                  accept="image/jpeg,image/png,image/webp"
+                  className={adminField}
+                />
+              </Cell>
+            </div>
+          </RowForm>
+        ))
+      )}
+    </section>
+  );
+}
 
 async function Homepage() {
   const sections = await listHomepageSections();
@@ -196,6 +239,13 @@ async function Homepage() {
                 <input
                   name="imageUrl"
                   defaultValue={section.imageUrl ?? ''}
+                  className={adminField}
+                />
+              </Cell>
+              <Cell label="Upload image" hint="JPEG, PNG or WebP, up to 8 MB.">
+                <PhotoInput
+                  name="imageFile"
+                  accept="image/jpeg,image/png,image/webp"
                   className={adminField}
                 />
               </Cell>

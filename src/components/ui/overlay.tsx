@@ -5,6 +5,8 @@ import { cn } from '@/lib/cn';
 import { CloseIcon } from './icons';
 import { IconButton } from './button';
 
+let openDialogCount = 0;
+
 /**
  * Modal and drawer primitives.
  *
@@ -28,8 +30,14 @@ function useNativeDialog(open: boolean, onClose: () => void) {
   // Body scroll lock. Safari still scrolls the page behind an open modal.
   useEffect(() => {
     if (!open) return;
+    openDialogCount++;
     document.documentElement.classList.add('scroll-locked');
-    return () => document.documentElement.classList.remove('scroll-locked');
+    return () => {
+      openDialogCount--;
+      if (openDialogCount === 0) {
+        document.documentElement.classList.remove('scroll-locked');
+      }
+    };
   }, [open]);
 
   // `close` fires for Escape and for programmatic close alike, so this is the
@@ -37,7 +45,9 @@ function useNativeDialog(open: boolean, onClose: () => void) {
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const handle = () => onClose();
+    const handle = () => {
+      if (!el.open) onClose();
+    };
     el.addEventListener('close', handle);
     return () => el.removeEventListener('close', handle);
   }, [onClose]);

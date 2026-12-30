@@ -1,6 +1,11 @@
 'use client';
 
-import { useActionState, type ReactNode } from 'react';
+import {
+  startTransition,
+  useActionState,
+  useState,
+  type ReactNode,
+} from 'react';
 import { Button } from '@/components/ui/button';
 import type { ActionResult } from '@/lib/validation';
 
@@ -23,33 +28,53 @@ export function RowForm({
   saveLabel = 'Save',
   removeLabel = 'Delete',
   className,
+  requestToken,
 }: {
-  action: (formData: FormData) => Promise<ActionResult>;
+  action: (formData: FormData) => Promise<ActionResult<unknown>>;
   remove?: (formData: FormData) => Promise<ActionResult>;
   id: string;
   children: ReactNode;
   saveLabel?: string;
   removeLabel?: string;
   className?: string;
+  requestToken?: string;
 }) {
+  const [token, setToken] = useState(requestToken);
   const [state, formAction, pending] = useActionState<
-    (ActionResult & { intent?: string }) | null,
+    ActionResult<unknown> | null,
     FormData
   >(async (_previous, formData) => {
     if (formData.get('intent') === 'remove' && remove) {
       return remove(formData);
     }
-    return action(formData);
+    const result = await action(formData);
+    if (requestToken && result.ok) setToken(crypto.randomUUID());
+    return result;
   }, null);
 
   return (
-    <form action={formAction} className={className}>
+    <form
+      action={formAction}
+      className={className}
+      {...(requestToken
+        ? {
+            onSubmit: (event: React.FormEvent<HTMLFormElement>) => {
+              event.preventDefault();
+              if (pending) return;
+              const form = event.currentTarget;
+              const data = new FormData(form);
+              startTransition(() => formAction(data));
+            },
+          }
+        : {})}
+    >
       <input type="hidden" name="id" value={id} />
-      {children}
+      {token ? <input type="hidden" name="requestToken" value={token} /> : null}
+      {requestToken ? <div key={token}>{children}</div> : children}
 
       <div className="mt-3 flex flex-wrap items-center gap-4">
         <Button type="submit" size="sm" variant="secondary" disabled={pending}>
-          {saveLabel}
+          {pending && requestToken ? 'Saving…' : saveLabel}
         </Button>
 
         {remove && id !== '' ? (
@@ -74,7 +99,7 @@ export function RowForm({
         ) : null}
         {state && !state.ok ? (
           <span role="alert" className="text-signal-danger text-xs">
-            {state.error}
+            {state.error} {Object.values(state.fieldErrors ?? {}).join(' ')}
           </span>
         ) : null}
       </div>

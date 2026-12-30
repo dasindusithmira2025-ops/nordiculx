@@ -27,11 +27,13 @@ export function CheckoutForm({
   defaultEmail,
   defaultPhone,
   hasStockIssues = false,
+  quote,
 }: {
   savedAddresses: Address[];
   defaultEmail?: string;
   defaultPhone?: string;
   hasStockIssues?: boolean;
+  quote: string;
 }) {
   const [state, formAction, pending] = useActionState<
     ActionResult | null,
@@ -56,6 +58,7 @@ export function CheckoutForm({
 
   return (
     <form action={formAction} className="space-y-12">
+      <input type="hidden" name="checkoutQuote" value={quote} />
       {hasStockIssues ? (
         <p
           role="alert"

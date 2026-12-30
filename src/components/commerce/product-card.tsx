@@ -38,15 +38,16 @@ export function ProductCard({
   const href = `/product/${product.slug}`;
 
   // One badge only, most important first.
-  const badge = !product.inStock
-    ? { tone: 'out' as const, label: 'Out of stock' }
-    : product.onSale
-      ? { tone: 'sale' as const, label: `−${product.discountPercent}%` }
-      : product.isNew
-        ? { tone: 'new' as const, label: 'New' }
-        : product.lowStock
-          ? { tone: 'low' as const, label: 'Low stock' }
-          : null;
+  const badge =
+    !product.inStock && product.preorder !== 'only'
+      ? { tone: 'out' as const, label: 'Out of stock' }
+      : product.onSale
+        ? { tone: 'sale' as const, label: `−${product.discountPercent}%` }
+        : product.isNew
+          ? { tone: 'new' as const, label: 'New' }
+          : product.lowStock
+            ? { tone: 'low' as const, label: 'Low stock' }
+            : null;
 
   return (
     <article className={cn('group relative flex flex-col', className)}>
@@ -106,12 +107,19 @@ export function ProductCard({
           </p>
         ) : null}
 
-        <div className="mt-3 flex items-center justify-between gap-3">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
           <Price
             amount={product.effectivePrice}
             compareAt={product.onSale ? product.fromPrice : null}
             from={product.variantCount > 1}
           />
+          {product.preorder ? (
+            <span className="text-signal-warning text-xs">
+              {product.preorder === 'only'
+                ? 'Pre-order Only'
+                : 'Pre-order Only on some options'}
+            </span>
+          ) : null}
           {product.ratingCount > 0 ? (
             <Rating
               value={product.ratingAverage}

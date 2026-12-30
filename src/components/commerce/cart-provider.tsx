@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { CartView } from '@/lib/cart';
+import { usePathname } from 'next/navigation';
 import { addToCart as addToCartAction } from '@/app/actions/cart';
 
 /**
@@ -69,6 +70,12 @@ export function CartProvider({
     setCount(initialCount);
   }
   const [isOpen, setIsOpen] = useState(false);
+  const pathname = usePathname();
+  const [lastPath, setLastPath] = useState(pathname);
+  if (lastPath !== pathname) {
+    setLastPath(pathname);
+    setIsOpen(false);
+  }
   const [isPending, startTransition] = useTransition();
 
   const refresh = useCallback(async () => {

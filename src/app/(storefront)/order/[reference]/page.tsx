@@ -40,6 +40,7 @@ export default async function OrderConfirmationPage({
   const canRetryPayment =
     paymentProvider === 'payhere' &&
     order.status === 'pending_payment' &&
+    (!order.reservationExpiresAt || order.reservationExpiresAt > new Date()) &&
     order.paymentStatus !== 'paid';
   const paymentSucceeded = order.paymentStatus === 'paid';
   const paymentInterrupted =

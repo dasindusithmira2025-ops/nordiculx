@@ -139,6 +139,7 @@ export const backInStockSubscriptions = pgTable(
     unsubscribeTokenHash: text().notNull(),
 
     notifiedAt: timestamp({ withTimezone: true }),
+    nextAttemptAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
     unsubscribedAt: timestamp({ withTimezone: true }),
     createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
   },

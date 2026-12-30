@@ -45,6 +45,8 @@ type Database = typeof db;
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 const ROOT = join(import.meta.dirname, '..');
+import { loadPriceApprovals } from './price-approvals';
+
 const args = new Set(process.argv.slice(2));
 const DRY_RUN = args.has('--dry-run');
 const VERIFY_ONLY = args.has('--verify');
@@ -499,7 +501,11 @@ type Mismatch = {
   database: string;
 };
 
-async function verify(legacy: LegacyProduct[], mapped: MappedProduct[]) {
+async function verify(
+  legacy: LegacyProduct[],
+  mapped: MappedProduct[],
+  verifyApprovedPrices: boolean,
+) {
   const expected = mapped.filter((m) => m.state !== 'INVALID');
   const skus = expected.map((m) => m.variant.sku);
 
@@ -555,23 +561,30 @@ async function verify(legacy: LegacyProduct[], mapped: MappedProduct[]) {
     check('brand', m.brand.name, row.brandName);
     check('category', m.categorySlug ?? '(none)', row.categorySlug ?? '(none)');
     check('variant', m.variant.name, row.variantName);
-    // The amount actually charged must equal the legacy price, whichever way
-    // the list/sale split fell out of the mapping.
     check(
       'effective price',
       money(toEffective(m)),
       money(row.salePrice ?? row.price),
     );
-    check(
-      'legacy price',
-      src.price.toFixed(2),
-      money(row.salePrice ?? row.price),
-    );
-    check(
-      'original price',
-      src.originalPrice ? src.originalPrice.toFixed(2) : '(none)',
-      row.salePrice ? money(row.price) : '(none)',
-    );
+    if (verifyApprovedPrices) {
+      check('approved list price', String(m.variant.price), String(row.price));
+      check(
+        'approved sale price',
+        String(m.variant.salePrice),
+        String(row.salePrice),
+      );
+    } else {
+      check(
+        'legacy price',
+        src.price.toFixed(2),
+        money(row.salePrice ?? row.price),
+      );
+      check(
+        'original price',
+        src.originalPrice ? src.originalPrice.toFixed(2) : '(none)',
+        row.salePrice ? money(row.price) : '(none)',
+      );
+    }
     check('stock', String(src.stock), String(row.onHand ?? -1));
     check('media', String(m.media.length), String(Number(row.mediaCount)));
     check('publish status', m.product.status, row.productStatus);
@@ -635,7 +648,13 @@ async function main() {
   const counts = summarise(mapped);
 
   if (VERIFY_ONLY) {
-    const result = await verify(legacy, mapped);
+    const verifyApprovedPrices = [...args].some((arg) =>
+      arg.startsWith('--price-approvals='),
+    );
+    const expected = verifyApprovedPrices
+      ? loadPriceApprovals(mapped, [...args])
+      : mapped;
+    const result = await verify(legacy, expected, verifyApprovedPrices);
     const report = `# Post-import comparison — legacy source vs PostgreSQL
 
 Generated ${new Date().toISOString()} from \`${LEGACY_SOURCE.repository}@${LEGACY_SOURCE.commit}\`.
@@ -836,7 +855,8 @@ ${unmappedTagSection(mapped)}
   /* real import — one transaction */
   // One transaction for the whole catalogue: a failure anywhere rolls back
   // every product, variant, media row and stock movement together.
-  const stats = await db.transaction((tx) => importCatalogue(tx, mapped));
+  const approved = loadPriceApprovals(mapped, process.argv.slice(2));
+  const stats = await db.transaction((tx) => importCatalogue(tx, approved));
 
   writeMediaMap(mediaResults);
   console.warn(

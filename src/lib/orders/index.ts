@@ -32,6 +32,7 @@ export type OrderSummary = {
 };
 
 export type OrderDetail = OrderSummary & {
+  reservationExpiresAt: Date | null;
   email: string;
   phone: string | null;
   subtotal: number;
@@ -125,6 +126,7 @@ async function loadOrderDetail(order: OrderRow): Promise<OrderDetail> {
     reference: order.reference,
     status: order.status,
     paymentStatus: order.paymentStatus,
+    reservationExpiresAt: order.reservationExpiresAt,
     grandTotal: order.grandTotal,
     currency: order.currency,
     // `placedAt` is only stamped once payment lands, so an order awaiting

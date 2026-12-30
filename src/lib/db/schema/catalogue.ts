@@ -12,6 +12,8 @@ import {
   pgEnum,
   real,
   check,
+  bigint,
+  pgSequence,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import { relations, sql } from 'drizzle-orm';
@@ -41,6 +43,7 @@ export const brands = pgTable(
     id: uuid().primaryKey().defaultRandom(),
     name: text().notNull(),
     slug: text().notNull(),
+    skuCode: text().notNull().default(''),
 
     tagline: text(),
     description: text(),
@@ -48,6 +51,8 @@ export const brands = pgTable(
     story: text(),
 
     logoUrl: text(),
+    logoAlt: text(),
+    logoHidden: boolean().notNull().default(false),
     heroImageUrl: text(),
     originCountry: text(),
 
@@ -77,6 +82,11 @@ export const brands = pgTable(
   },
   (t) => [
     uniqueIndex('brands_slug_unique').on(t.slug),
+    uniqueIndex('brands_sku_code_unique').on(t.skuCode),
+    check(
+      'brands_sku_code_valid',
+      sql`${t.skuCode} COLLATE "C" ~ '^[A-Z0-9]{1,12}$'`,
+    ),
     index('brands_status_idx').on(t.status),
   ],
 );
@@ -89,6 +99,7 @@ export const categories = pgTable(
     id: uuid().primaryKey().defaultRandom(),
     name: text().notNull(),
     slug: text().notNull(),
+    skuCode: text().notNull().default(''),
 
     // Self-reference builds the tree. Two levels are used in navigation
     // (Skincare > Serums); deeper nesting is permitted but not surfaced.
@@ -113,6 +124,11 @@ export const categories = pgTable(
   },
   (t) => [
     uniqueIndex('categories_slug_unique').on(t.slug),
+    uniqueIndex('categories_sku_code_unique').on(t.skuCode),
+    check(
+      'categories_sku_code_valid',
+      sql`${t.skuCode} COLLATE "C" ~ '^[A-Z0-9]{1,12}$' AND ${t.skuCode} <> 'UNC'`,
+    ),
     index('categories_parent_id_idx').on(t.parentId),
     index('categories_status_idx').on(t.status),
   ],
@@ -289,6 +305,55 @@ export const products = pgTable(
 
 /* --- variants ------------------------------------------------------------- */
 
+export const skuProductNumber = pgSequence('sku_product_number');
+
+// No cascading FK: the committed allocation outlives the catalogue row.
+export const skuProductAllocations = pgTable(
+  'sku_product_allocations',
+  {
+    productId: uuid().primaryKey(),
+    productNumber: bigint({ mode: 'bigint' })
+      .notNull()
+      .default(sql`nextval('sku_product_number')`),
+    brandCode: text().notNull(),
+    categoryCode: text().notNull(),
+    skuBase: text().notNull(),
+    lastVariantNumber: bigint({ mode: 'bigint' })
+      .notNull()
+      .default(sql`0`),
+  },
+  (t) => [
+    uniqueIndex('sku_product_allocations_number_unique').on(t.productNumber),
+    uniqueIndex('sku_product_allocations_base_unique').on(t.skuBase),
+    check(
+      'sku_product_allocations_numbers_valid',
+      sql`${t.productNumber} > 0 AND ${t.lastVariantNumber} >= 0`,
+    ),
+  ],
+);
+
+export const skuReservations = pgTable('sku_reservations', {
+  // SHA-256 of the canonical string, in hex, bounds the index key even for oversized legacy values.
+  key: text().primaryKey(),
+  canonicalSku: text().notNull(),
+});
+
+export const skuCreationRequests = pgTable(
+  'sku_creation_requests',
+  {
+    actorId: uuid().notNull(),
+    operation: text().notNull(),
+    scopeId: uuid().notNull(),
+    token: uuid().notNull(),
+    fingerprint: text().notNull(),
+    result: jsonb().$type<{ id: string; slug?: string }>(),
+    createdAt: timestamp({ withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.actorId, t.operation, t.scopeId, t.token] }),
+  ],
+);
+
 export const productVariants = pgTable(
   'product_variants',
   {
@@ -299,6 +364,8 @@ export const productVariants = pgTable(
 
     /** Human SKU, printed on picking slips. Globally unique. */
     sku: text().notNull(),
+    skuVariantNumber: bigint({ mode: 'bigint' }),
+    preorderOnly: boolean().notNull().default(false),
 
     /** Variant label as shown to the customer: "30ml", "Deep Sand". */
     name: text().notNull(),
@@ -330,6 +397,14 @@ export const productVariants = pgTable(
   },
   (t) => [
     uniqueIndex('product_variants_sku_unique').on(t.sku),
+    uniqueIndex('product_variants_sku_number_unique').on(
+      t.productId,
+      t.skuVariantNumber,
+    ),
+    check(
+      'product_variants_sku_number_valid',
+      sql`${t.skuVariantNumber} IS NULL OR ${t.skuVariantNumber} > 0`,
+    ),
     index('product_variants_product_id_idx').on(t.productId),
     index('product_variants_price_idx').on(t.price),
     check('product_variants_price_positive', sql`${t.price} > 0`),

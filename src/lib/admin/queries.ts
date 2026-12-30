@@ -1,4 +1,5 @@
 import 'server-only';
+import { storefrontSellableStock } from '@/lib/checkout/stock';
 import { sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import type {
@@ -96,11 +97,20 @@ export async function getAdminOverview(options: {
           WHERE created_at >= NOW() - INTERVAL '7 days') AS orders_7d`
       : sql`NULL::int AS orders_7d`,
     options.revenue
-      ? sql`(SELECT COALESCE(SUM(grand_total),0)::bigint FROM orders
-          WHERE payment_status = 'paid'
-            AND status <> 'cancelled'
-            AND created_at >= NOW() - INTERVAL '7 days') AS revenue_7d`
-      : sql`NULL::bigint AS revenue_7d`,
+      ? sql`(
+          SELECT COALESCE(jsonb_agg(by_currency ORDER BY currency), '[]'::jsonb)
+          FROM (
+            SELECT p.currency,
+              SUM(CASE WHEN p.status = 'refunded' THEN 0
+                  ELSE p.amount - p.refunded_amount END)::bigint AS amount
+            FROM payments p
+            JOIN orders o ON o.id = p.order_id
+            WHERE p.status IN ('paid', 'partially_refunded', 'refunded')
+              AND COALESCE(p.captured_at, o.placed_at, o.created_at) >= NOW() - INTERVAL '7 days'
+            GROUP BY p.currency
+          ) by_currency
+        ) AS revenue_7d`
+      : sql`NULL::jsonb AS revenue_7d`,
     options.reviews
       ? sql`(SELECT COUNT(*)::int FROM reviews WHERE status = 'pending') AS pending_reviews`
       : sql`NULL::int AS pending_reviews`,
@@ -120,7 +130,7 @@ export async function getAdminOverview(options: {
   `)) as unknown as {
     open_orders: number | null;
     orders_7d: number | null;
-    revenue_7d: string | number | null;
+    revenue_7d: { currency: string; amount: number }[] | null;
     pending_reviews: number | null;
     open_tickets: number | null;
     low_stock: number | null;
@@ -130,10 +140,7 @@ export async function getAdminOverview(options: {
   return {
     openOrders: row?.open_orders ?? null,
     orders7d: row?.orders_7d ?? null,
-    revenue7d:
-      row?.revenue_7d === null || row?.revenue_7d === undefined
-        ? null
-        : Number(row.revenue_7d),
+    revenue7d: row?.revenue_7d ?? [],
     pendingReviews: row?.pending_reviews ?? null,
     openTickets: row?.open_tickets ?? null,
     lowStock: row?.low_stock ?? null,
@@ -160,6 +167,8 @@ export type AdminProductRow = {
   imageAlt: string | null;
   onHand: number;
   reserved: number;
+  preorderOnly: boolean;
+  committed: number;
   available: number;
   lowStock: boolean;
   /** Customers waiting to be told this variant is back. */
@@ -189,22 +198,16 @@ function adminProductWhere(filters: AdminProductFilters) {
   if (filters.status) parts.push(sql`p.status = ${filters.status}`);
   if (filters.promotion === 'on') parts.push(sql`pv.sale_price IS NOT NULL`);
   if (filters.stock === 'in') {
-    parts.push(
-      sql`GREATEST(COALESCE(i.on_hand,0) - COALESCE(i.reserved,0), 0) > 0`,
-    );
+    parts.push(sql`${storefrontSellableStock} > 0`);
   }
   if (filters.stock === 'low') {
+    parts.push(sql`${storefrontSellableStock} > 0`);
     parts.push(
-      sql`GREATEST(COALESCE(i.on_hand,0) - COALESCE(i.reserved,0), 0) > 0`,
-    );
-    parts.push(
-      sql`GREATEST(COALESCE(i.on_hand,0) - COALESCE(i.reserved,0), 0) <= COALESCE(i.low_stock_threshold, 5)`,
+      sql`${storefrontSellableStock} <= COALESCE(i.low_stock_threshold, 5)`,
     );
   }
   if (filters.stock === 'out') {
-    parts.push(
-      sql`GREATEST(COALESCE(i.on_hand,0) - COALESCE(i.reserved,0), 0) = 0`,
-    );
+    parts.push(sql`${storefrontSellableStock} = 0`);
   }
   return sql.join(parts, sql` AND `);
 }
@@ -221,8 +224,10 @@ export async function listProductsForAdmin(
            pv.price, pv.sale_price,
            COALESCE(i.on_hand, 0)::int AS on_hand,
            COALESCE(i.reserved, 0)::int AS reserved,
+           pv.preorder_only AS preorder_only,
+           COALESCE(commitments.units, 0)::int AS committed,
            COALESCE(i.low_stock_threshold, 5)::int AS low_stock_threshold,
-           GREATEST(COALESCE(i.on_hand,0) - COALESCE(i.reserved,0), 0)::int AS available,
+           ${storefrontSellableStock}::int AS available,
            img.url AS image_url, img.alt AS image_alt,
            COUNT(*) OVER (PARTITION BY p.id)::int AS variant_count,
            -- People waiting on this variant returning. Staff restock what is
@@ -240,6 +245,11 @@ export async function listProductsForAdmin(
       JOIN product_variants pv
         ON pv.product_id = p.id AND pv.deleted_at IS NULL
       LEFT JOIN inventory_items i ON i.variant_id = pv.id
+      LEFT JOIN LATERAL (
+        SELECT SUM(oi.quantity) AS units FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        WHERE oi.variant_id = pv.id AND o.status IN ('confirmed', 'preparing', 'packed')
+      ) commitments ON TRUE
       LEFT JOIN LATERAL (
         SELECT url, alt
           FROM product_media pm
@@ -270,6 +280,8 @@ export async function listProductsForAdmin(
     image_alt: string | null;
     on_hand: number;
     reserved: number;
+    preorder_only: boolean;
+    committed: number;
     low_stock_threshold: number;
     available: number;
     waiting: number;
@@ -295,6 +307,8 @@ export async function listProductsForAdmin(
     imageAlt: r.image_alt,
     onHand: r.on_hand,
     reserved: r.reserved,
+    preorderOnly: r.preorder_only,
+    committed: r.committed,
     available: r.available,
     lowStock: r.available > 0 && r.available <= r.low_stock_threshold,
     waiting: r.waiting,
@@ -352,15 +366,16 @@ export async function getRecentInventoryMovements(limit = 20) {
 export async function getAdminProductReferences() {
   const [brandRows, categoryRows] = await Promise.all([
     db.execute(sql`
-      SELECT id, name
+      SELECT id, name, sku_code AS "skuCode"
         FROM brands
        ORDER BY name
-    `) as unknown as Promise<{ id: string; name: string }[]>,
+    `) as unknown as Promise<{ id: string; name: string; skuCode: string }[]>,
     db.execute(sql`
-      SELECT id, name
-        FROM categories
-       ORDER BY name
-    `) as unknown as Promise<{ id: string; name: string }[]>,
+      SELECT c.id, CASE WHEN parent.slug = 'hair' THEN parent.name || ' / ' || c.name ELSE c.name END AS name, c.sku_code AS "skuCode"
+        FROM categories c LEFT JOIN categories parent ON parent.id = c.parent_id
+       WHERE c.status = 'published'
+       ORDER BY COALESCE(parent.name, c.name), c.name
+    `) as unknown as Promise<{ id: string; name: string; skuCode: string }[]>,
   ]);
   return { brands: brandRows, categories: categoryRows };
 }

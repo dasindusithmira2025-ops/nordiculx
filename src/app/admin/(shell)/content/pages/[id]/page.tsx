@@ -7,6 +7,7 @@ import { blocksToText, canEditAsText } from '@/lib/content/text';
 import { publishStatusEnum } from '@/lib/db/schema';
 import { adminField, Cell, PageHeader } from '@/components/admin/admin-ui';
 import { RowForm } from '@/components/admin/row-form';
+import { isPolicyPage } from '@/lib/content/policies';
 
 /**
  * One standing page.
@@ -21,7 +22,7 @@ export default async function AdminPageEditor({
 }: {
   params: Promise<{ id: string }>;
 }) {
-  await requireStaff('content.manage');
+  const actor = await requireStaff('content.manage');
 
   const { id } = await params;
   const page = await getPage(id);
@@ -51,6 +52,18 @@ export default async function AdminPageEditor({
       </p>
 
       <RowForm id={page.id} action={savePage} saveLabel="Save page">
+        {isPolicyPage(page.slug) && actor.staffRole === 'owner' ? (
+          <Cell
+            label="Policy approval reference"
+            hint="Enter the recorded owner approval for this version before publishing."
+          >
+            <input
+              name="policyApprovalReference"
+              maxLength={200}
+              className={adminField}
+            />
+          </Cell>
+        ) : null}
         <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_10rem]">
           <Cell label="Title">
             <input

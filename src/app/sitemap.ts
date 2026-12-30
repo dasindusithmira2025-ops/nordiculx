@@ -2,6 +2,8 @@ import type { MetadataRoute } from 'next';
 import { sql } from 'drizzle-orm';
 import { db } from '@/lib/db';
 import { publicConfig } from '@/lib/public-config';
+import { retiredStorefrontPaths } from '@/lib/seo/retired-routes';
+import { policyNeedsReview } from '@/lib/content/policies';
 
 /**
  * Sitemap.
@@ -18,6 +20,7 @@ import { publicConfig } from '@/lib/public-config';
 export const revalidate = 3600;
 
 type Row = { slug: string; updated_at: string | Date };
+type PageRow = Row & { requires_legal_review: boolean; body: unknown };
 
 const toDate = (value: string | Date) => new Date(value);
 
@@ -44,7 +47,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     db.execute(sql`SELECT slug, updated_at FROM articles
                       WHERE status = 'published' AND published_at <= NOW()`),
     db.execute(
-      sql`SELECT slug, updated_at FROM pages WHERE status = 'published'`,
+      sql`SELECT slug, updated_at, requires_legal_review, body FROM pages WHERE status = 'published'`,
     ),
   ])) as unknown as Row[][];
 
@@ -73,12 +76,14 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     changeFrequency: MetadataRoute.Sitemap[number]['changeFrequency'],
     priority: number,
   ): MetadataRoute.Sitemap =>
-    (rows ?? []).map((row) => ({
-      url: `${base}${prefix}${row.slug}`,
-      lastModified: toDate(row.updated_at),
-      changeFrequency,
-      priority,
-    }));
+    (rows ?? [])
+      .filter((row) => !retiredStorefrontPaths.has(`${prefix}${row.slug}`))
+      .map((row) => ({
+        url: `${base}${prefix}${row.slug}`,
+        lastModified: toDate(row.updated_at),
+        changeFrequency,
+        priority,
+      }));
 
   return [
     ...staticEntries,
@@ -89,6 +94,18 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     ...group(collections, '/collection/', 'weekly', 0.6),
     ...group(articles, '/edit/', 'monthly', 0.5),
     // CMS pages live at the root: /about, /privacy, and so on.
-    ...group(pages, '/', 'yearly', 0.3),
+    ...group(
+      (pages as PageRow[] | undefined)?.filter(
+        (page) =>
+          !policyNeedsReview({
+            slug: page.slug,
+            body: page.body,
+            requiresLegalReview: page.requires_legal_review,
+          }),
+      ),
+      '/',
+      'yearly',
+      0.3,
+    ),
   ];
 }

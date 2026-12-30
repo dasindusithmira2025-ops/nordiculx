@@ -11,12 +11,14 @@ import {
   promotions,
   trackingEvents,
 } from '@/lib/db/schema';
-import type { CartView } from '@/lib/cart';
+import { readCart } from '@/lib/cart';
+import { checkoutQuote } from './quote';
 import { priceOrder, STANDARD_SHIPPING } from '@/lib/cart/pricing';
-import type { PromotionLike } from '@/lib/cart/pricing';
 import { generateReference, generateToken, hashToken } from '@/lib/tokens';
 import type { AddressInput } from '@/lib/validation';
 import { DEFAULT_CURRENCY } from '@/lib/money';
+import { env } from '@/lib/env';
+import { expireStaleUnpaidOrders } from './expire-reservations';
 
 /**
  * Order placement.
@@ -43,7 +45,8 @@ import { DEFAULT_CURRENCY } from '@/lib/money';
  */
 
 export type PlaceOrderInput = {
-  cart: CartView;
+  cartId: string;
+  acknowledgedQuote: string;
   email: string;
   phone: string | null;
   shippingAddress: AddressInput;
@@ -61,13 +64,15 @@ export type PlaceOrderResult =
       /** Raw token for a guest lookup link. Null for a signed-in customer. */
       guestToken: string | null;
       grandTotal: number;
+      reservationExpiresAt: Date;
       /** Distinct lines, for analytics. Not a unit count. */
       itemCount: number;
       promotionCode: string | null;
     }
   | {
       ok: false;
-      reason: 'empty_cart' | 'out_of_stock' | 'already_converted';
+      reason:
+        'empty_cart' | 'out_of_stock' | 'already_converted' | 'cart_changed';
       /** Product names that could not be reserved, for `out_of_stock`. */
       unavailable?: string[];
     };
@@ -86,6 +91,8 @@ class OutOfStockError extends Error {
   }
 }
 
+class CartChangedError extends Error {}
+
 function normaliseAddress(address: AddressInput) {
   return {
     recipientName: address.recipientName,
@@ -102,9 +109,11 @@ function normaliseAddress(address: AddressInput) {
 export async function placeOrder(
   input: PlaceOrderInput,
 ): Promise<PlaceOrderResult> {
-  const { cart } = input;
-  if (cart.lines.length === 0) return { ok: false, reason: 'empty_cart' };
-
+  await expireStaleUnpaidOrders(50, input.cartId);
+  const minutes =
+    env.PAYMENT_DRIVER === 'stripe'
+      ? Math.max(32, env.CHECKOUT_RESERVATION_MINUTES)
+      : env.CHECKOUT_RESERVATION_MINUTES;
   try {
     return await db.transaction(async (tx) => {
       // `FOR UPDATE` serialises two concurrent submissions of the same cart:
@@ -114,9 +123,11 @@ export async function placeOrder(
           id: carts.id,
           convertedOrderId: carts.convertedOrderId,
           promotionCode: carts.promotionCode,
+          userId: carts.userId,
+          expiresAt: carts.expiresAt,
         })
         .from(carts)
-        .where(eq(carts.id, cart.id))
+        .where(eq(carts.id, input.cartId))
         .for('update')
         .limit(1);
 
@@ -125,50 +136,22 @@ export async function placeOrder(
         return { ok: false as const, reason: 'already_converted' as const };
       }
 
-      /* --- re-price from stored state, never from the request ------------- */
-
-      // The cart's own priced lines, carrying the brand/category/collection
-      // ids a scoped promotion matches on. Rebuilding them here with empty
-      // scope fields would make a brand- or category-scoped code silently stop
-      // applying at checkout, charging more than the bag displayed.
-      const pricedLines = cart.pricedLines;
-
-      let promotion: PromotionLike | null = null;
-      if (cartRow.promotionCode) {
-        const rows = await tx
-          .select()
-          .from(promotions)
-          .where(eq(promotions.code, cartRow.promotionCode))
-          .limit(1);
-        const row = rows[0];
-        if (row) {
-          promotion = {
-            id: row.id,
-            code: row.code,
-            name: row.name,
-            type: row.type,
-            scope: row.scope,
-            value: row.value,
-            minimumSubtotal: row.minimumSubtotal,
-            maximumDiscount: row.maximumDiscount,
-            targetIds: row.targetIds ?? [],
-            startsAt: row.startsAt,
-            endsAt: row.endsAt,
-            enabled: row.enabled,
-            usageLimit: row.usageLimit,
-            usageCount: row.usageCount,
-          };
-        }
+      if (
+        cartRow.expiresAt <= new Date() ||
+        (cartRow.userId && cartRow.userId !== input.userId)
+      ) {
+        return { ok: false, reason: 'empty_cart' };
       }
 
-      // `priceOrder` re-checks the promotion's window and usage limit, so a code
-      // that expired while the cart sat open stops applying now rather than
-      // still applying because it was valid when it was typed.
-      const pricing = priceOrder({
-        lines: pricedLines,
-        promotion,
-        shippingRate: STANDARD_SHIPPING,
-      });
+      const cart = await readCart(cartRow, tx);
+      if (cart.lines.length === 0) return { ok: false, reason: 'empty_cart' };
+      if (cart.hasStockIssues) {
+        throw new OutOfStockError(
+          cart.lines
+            .filter((line) => !line.inStock || line.exceedsStock)
+            .map((line) => line.productName),
+        );
+      }
 
       /* --- reserve stock -------------------------------------------------- */
 
@@ -180,7 +163,10 @@ export async function placeOrder(
         reservedAfter: number;
       }[] = [];
 
-      for (const line of cart.lines) {
+      const reservationOrder = [...cart.lines].sort((first, second) =>
+        first.variantId.localeCompare(second.variantId),
+      );
+      for (const line of reservationOrder) {
         const reserved = await tx
           .update(inventoryItems)
           .set({
@@ -189,10 +175,7 @@ export async function placeOrder(
           })
           .where(
             sql`${inventoryItems.variantId} = ${line.variantId}
-                AND (
-                  ${inventoryItems.allowBackorder} = true
-                  OR ${inventoryItems.onHand} - ${inventoryItems.reserved} >= ${line.quantity}
-                )`,
+                AND ${inventoryItems.onHand} - ${inventoryItems.reserved} >= ${line.quantity}`,
           )
           .returning({
             onHand: inventoryItems.onHand,
@@ -220,6 +203,26 @@ export async function placeOrder(
         throw new OutOfStockError(unavailable);
       }
 
+      // Cancellation also locks inventory before changing promotion usage.
+      // Serialize claims on the campaign row and price with the refreshed count.
+      const promotion = cartRow.promotionCode
+        ? ((
+            await tx
+              .select()
+              .from(promotions)
+              .where(eq(promotions.code, cartRow.promotionCode))
+              .for('update')
+          )[0] ?? null)
+        : null;
+      const pricing = priceOrder({
+        lines: cart.pricedLines,
+        promotion,
+        shippingRate: STANDARD_SHIPPING,
+      });
+      if (checkoutQuote({ ...cart, pricing }) !== input.acknowledgedQuote) {
+        throw new CartChangedError();
+      }
+
       /* --- create the order ----------------------------------------------- */
 
       const reference = generateReference();
@@ -235,6 +238,7 @@ export async function placeOrder(
           phone: input.phone,
           status: 'pending_payment',
           paymentStatus: 'pending',
+          reservationExpiresAt: sql`statement_timestamp() + ${minutes} * interval '1 minute'`,
           currency: DEFAULT_CURRENCY,
           subtotal: pricing.subtotal,
           discountTotal: pricing.discountTotal,
@@ -252,7 +256,7 @@ export async function placeOrder(
           shippingMethod: STANDARD_SHIPPING.method,
           customerNote: input.customerNote || null,
         })
-        .returning({ id: orders.id });
+        .returning({ id: orders.id, expiresAt: orders.reservationExpiresAt });
 
       const orderId = inserted[0]!.id;
 
@@ -325,6 +329,7 @@ export async function placeOrder(
         reference,
         guestToken,
         grandTotal: pricing.grandTotal,
+        reservationExpiresAt: inserted[0]!.expiresAt!,
         itemCount: cart.lines.length,
         promotionCode: pricing.appliedPromotion?.code ?? null,
       };
@@ -336,6 +341,9 @@ export async function placeOrder(
         reason: 'out_of_stock',
         unavailable: error.unavailable,
       };
+    }
+    if (error instanceof CartChangedError) {
+      return { ok: false, reason: 'cart_changed' };
     }
     // Anything else is a genuine fault. It must not be swallowed into a
     // "checkout failed" message that hides a bug.

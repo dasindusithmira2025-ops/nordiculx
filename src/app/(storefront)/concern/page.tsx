@@ -1,5 +1,5 @@
 import type { Metadata } from 'next';
-import Image from 'next/image';
+import { EditorialImage } from '@/components/home/editorial-image';
 import Link from 'next/link';
 import { getConcerns } from '@/lib/catalogue/taxonomy';
 import { PageHeader } from '@/components/layout/page-header';
@@ -46,7 +46,7 @@ export default async function ConcernsPage() {
                 <Link href={`/concern/${concern.slug}`} className="group block">
                   {concern.imageUrl ? (
                     <div className="bg-surface-sunken relative aspect-[4/3] overflow-hidden">
-                      <Image
+                      <EditorialImage
                         src={concern.imageUrl}
                         alt=""
                         fill

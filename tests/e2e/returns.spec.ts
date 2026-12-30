@@ -1,61 +1,30 @@
 import { test, expect, type Page } from '@playwright/test';
-
-/**
- * Returns: request, review, progress.
- *
- * Each project signs in as a different seeded customer, because a return
- * consumes the quantity it is raised against — two projects sharing one
- * delivered order would make the second run find nothing left to return.
- */
+import {
+  createCustomerFixture,
+  createCustomerOrderFixture,
+  signInCustomer,
+} from './customer-fixtures';
 
 const OWNER = { email: 'owner@nordiclux.test', password: 'DevOwner!2026' };
 
-function customerFor() {
-  return test.info().project.name === 'mobile'
-    ? { email: 'ishara@nordiclux.test', password: 'DevCustomer!2026' }
-    : { email: 'nuwan@nordiclux.test', password: 'DevCustomer!2026' };
-}
-
-async function customerSignIn(page: Page) {
-  const customer = customerFor();
-  await page.goto('/account/login');
-  await page.getByLabel('Email address').fill(customer.email);
-  await page.getByLabel('Password').fill(customer.password);
-  await page.getByRole('button', { name: /^sign in$/i }).click();
-  await expect(page).toHaveURL(/\/account$/);
-}
-
-/** This customer's delivered order — the only one a return can be raised on. */
-async function deliveredOrder(page: Page) {
+async function openFixtureOrder(
+  page: Page,
+  delivery: 'delivered' | 'pending' | 'expired',
+) {
+  const customer = await createCustomerFixture();
+  const { reference } = await createCustomerOrderFixture(customer, delivery);
+  await signInCustomer(page, customer);
   await page.goto('/account/orders');
-  const row = page
-    .getByRole('listitem')
-    .filter({ hasText: /delivered/i })
-    .first();
-  await expect(row).toBeVisible();
-  // Rows also carry product thumbnails that link to the PDP, so the order
-  // link is selected by its href rather than by position.
-  await row.locator('a[href^="/account/orders/NL-"]').first().click();
-  await expect(page).toHaveURL(/\/account\/orders\/NL-/);
-  return new URL(page.url()).pathname.split('/').pop()!;
+  const link = page.locator(`a[href="/account/orders/${reference}"]`).first();
+  await expect(link).toBeVisible();
+  await link.click();
+  await expect(page).toHaveURL(`/account/orders/${reference}`);
+  return reference;
 }
-
-// One return per delivered order, so these run in order rather than racing.
-test.describe.configure({ mode: 'serial' });
 
 test.describe('returns', () => {
   test('an undelivered order offers no return', async ({ page }) => {
-    await customerSignIn(page);
-    await page.goto('/account/orders');
-
-    const open = page
-      .getByRole('listitem')
-      // The rendered labels, not the enum values: 'preparing' shows as
-      // 'Being prepared'.
-      .filter({ hasText: /being prepared|confirmed|dispatched/i })
-      .first();
-    await expect(open).toBeVisible();
-    await open.locator('a[href^="/account/orders/NL-"]').first().click();
+    await openFixtureOrder(page, 'pending');
 
     await expect(
       page.getByText(/returns open once your order has been delivered/i),
@@ -69,8 +38,7 @@ test.describe('returns', () => {
     page,
     browser,
   }) => {
-    await customerSignIn(page);
-    const reference = await deliveredOrder(page);
+    const reference = await openFixtureOrder(page, 'delivered');
 
     // A separate context rather than a sign-out: a second session is what an
     // attacker actually has, and it cannot inherit anything from the first.
@@ -93,8 +61,7 @@ test.describe('returns', () => {
   test('a delivered order can be returned and progressed by staff', async ({
     page,
   }) => {
-    await customerSignIn(page);
-    const reference = await deliveredOrder(page);
+    const reference = await openFixtureOrder(page, 'delivered');
 
     await page.getByRole('button', { name: /request a return/i }).click();
 
@@ -143,15 +110,21 @@ test.describe('returns', () => {
     await expect(page.getByText('Send it back to us.')).toBeVisible();
   });
 
+  test('a delivered order outside the return window offers no return', async ({
+    page,
+  }) => {
+    await openFixtureOrder(page, 'expired');
+    await expect(page.getByText(/return window.*closed/i)).toBeVisible();
+    await expect(
+      page.getByRole('button', { name: /request a return/i }),
+    ).toHaveCount(0);
+  });
+
   test('a return with nothing selected is refused', async ({ page }) => {
-    await customerSignIn(page);
-    await deliveredOrder(page);
+    await openFixtureOrder(page, 'delivered');
 
     const trigger = page.getByRole('button', { name: /request a return/i });
-    test.skip(
-      (await trigger.count()) === 0,
-      'the whole order is already on a return',
-    );
+    await expect(trigger).toBeVisible();
     await trigger.click();
 
     const form = page

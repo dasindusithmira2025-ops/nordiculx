@@ -24,9 +24,13 @@ export default async function AdminBrandsPage() {
   const canManage = can(user.staffRole, 'products.manage');
   const brands = await listBrandsForAdmin();
 
-  const published = brands.filter((brand) => brand.status === 'published').length;
+  const published = brands.filter(
+    (brand) => brand.status === 'published',
+  ).length;
   const featured = brands.filter((brand) => brand.featured).length;
-  const pinned = brands.filter((brand) => brand.merchandisingRank !== null).length;
+  const pinned = brands.filter(
+    (brand) => brand.merchandisingRank !== null,
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -57,7 +61,7 @@ export default async function AdminBrandsPage() {
             <Th>Brand</Th>
             <Th>Products</Th>
             <Th>Units sold</Th>
-            <Th>Revenue</Th>
+            <Th>Merchandise sales on fully paid orders</Th>
             <Th>Status</Th>
             <Th>Storefront</Th>
             <Th>Actions</Th>
@@ -72,6 +76,8 @@ export default async function AdminBrandsPage() {
                     slug={brand.slug}
                     name={brand.name}
                     logoUrl={brand.logoUrl}
+                    logoAlt={brand.logoAlt}
+                    logoHidden={brand.logoHidden}
                     stage={34}
                     className="w-24 shrink-0"
                   />
@@ -90,9 +96,23 @@ export default async function AdminBrandsPage() {
                 </span>
               </Td>
               <Td className="tabular-nums">{brand.units}</Td>
-              <Td className="tabular-nums">{formatMoney(brand.revenue)}</Td>
+              <Td className="tabular-nums">
+                {brand.revenue.length === 0 ? (
+                  '—'
+                ) : (
+                  <ul>
+                    {brand.revenue.map(({ currency, amount }) => (
+                      <li key={currency}>
+                        {currency} {formatMoney(amount, currency)}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </Td>
               <Td>
-                <Badge tone={brand.status === 'published' ? 'success' : 'neutral'}>
+                <Badge
+                  tone={brand.status === 'published' ? 'success' : 'neutral'}
+                >
                   {brand.status}
                 </Badge>
               </Td>

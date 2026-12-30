@@ -93,7 +93,12 @@ export function PageHeader({
           align === 'center' && 'md:flex-col md:items-center md:text-center',
         )}
       >
-        <div className={cn('max-w-3xl', align === 'center' && 'mx-auto')}>
+        <div
+          className={cn(
+            'max-w-3xl min-w-0 [overflow-wrap:anywhere]',
+            align === 'center' && 'mx-auto',
+          )}
+        >
           {eyebrow ? (
             <p className="eyebrow text-fg-subtle mb-4">{eyebrow}</p>
           ) : null}

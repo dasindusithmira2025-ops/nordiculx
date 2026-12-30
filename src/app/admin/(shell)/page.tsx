@@ -65,12 +65,21 @@ export default async function AdminDashboard() {
       },
     );
   }
-  if (canManageOrders) {
+  if (canManageOrders && overview.revenue7d.length === 0) {
     stats.push({
-      label: 'Revenue, 7 days',
-      value: formatMoney(overview.revenue7d ?? 0),
+      label: 'Net payments, 7 days',
+      value: '—',
       href: '/admin/orders',
     });
+  }
+  if (canManageOrders) {
+    for (const { amount, currency } of overview.revenue7d) {
+      stats.push({
+        label: `Net payments, 7 days (${currency})`,
+        value: formatMoney(amount, currency),
+        href: '/admin/orders',
+      });
+    }
   }
   if (canModerateReviews) {
     stats.push({

@@ -1,10 +1,15 @@
 import { defineConfig, devices } from '@playwright/test';
 import { e2eDatabaseUrl } from './scripts/e2e-db';
+import { isolatedServiceSettings } from './scripts/test-services';
 
 // Not 3000: a dev server already running there is pointed at the operating
 // database, and silently reusing it would defeat the isolated E2E database.
 const PORT = Number(process.env.E2E_PORT ?? 3100);
-const baseURL = process.env.E2E_BASE_URL ?? `http://localhost:${PORT}`;
+if (!Number.isInteger(PORT) || PORT < 1 || PORT > 65535) {
+  throw new Error('E2E_PORT must be a valid TCP port.');
+}
+// Next dev allows localhost for HMR by default, which the admin forms need to hydrate.
+const baseURL = `http://localhost:${PORT}`;
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -36,21 +41,21 @@ export default defineConfig({
     },
     { name: 'mobile', use: { ...devices['iPhone 14'] } },
   ],
-  webServer: process.env.E2E_BASE_URL
-    ? undefined
-    : {
-        // The database is built here, not in globalSetup: Playwright starts
-        // the web server first, and the dev server needs it to exist.
-        command: `npm run e2e:db && npm run dev -- --port ${PORT}`,
-        url: baseURL,
-        // Never reuse: an already-running dev server is pointed at the
-        // operating database, which is exactly what this isolates against.
-        reuseExistingServer: false,
-        timeout: 120_000,
-        env: {
-          DATABASE_URL: e2eDatabaseUrl(),
-          APP_URL: baseURL,
-          NEXT_PUBLIC_APP_URL: baseURL,
-        },
-      },
+  webServer: {
+    // The database is built here, not in globalSetup: Playwright starts
+    // the web server first, and the dev server needs it to exist.
+    command: `npm run e2e:db && npm run dev -- --port ${PORT}`,
+    url: baseURL,
+    // Never reuse: an already-running dev server is pointed at the
+    // operating database, which is exactly what this isolates against.
+    reuseExistingServer: false,
+    timeout: 120_000,
+    env: {
+      ...isolatedServiceSettings,
+      NORDICLUX_E2E: '1',
+      DATABASE_URL: e2eDatabaseUrl(),
+      APP_URL: baseURL,
+      NEXT_PUBLIC_APP_URL: baseURL,
+    },
+  },
 });

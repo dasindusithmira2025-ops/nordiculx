@@ -56,8 +56,8 @@ export default async function StorefrontLayout({
       >
         {children}
       </StorefrontShell>
-      <SiteFooter />
       <SupportLauncher />
+      <SiteFooter />
       <PageView />
     </CartProvider>
   );

@@ -1,7 +1,6 @@
-import './load-env';
 import { execFileSync } from 'node:child_process';
-import { Redis } from 'ioredis';
 import postgres from 'postgres';
+import { isolatedDatabaseUrl, isolatedServiceSettings } from './test-services';
 
 /**
  * Builds the end-to-end database.
@@ -9,7 +8,7 @@ import postgres from 'postgres';
  * The suite buys real products and places real orders. Pointed at the
  * operating database it would permanently drain catalogue stock and file test
  * orders into the business's own order history, so E2E gets a database of its
- * own: same migrations, same real catalogue import, same seeded content — a
+ * own: same migrations and synthetic development seed — a
  * faithful copy nothing outside the suite reads.
  *
  * Runs as part of the Playwright web-server command, because the dev server
@@ -20,31 +19,34 @@ import postgres from 'postgres';
  */
 export const E2E_DATABASE = 'nordiclux_e2e';
 
-/** Swaps the database name on the configured connection string. */
-export function e2eDatabaseUrl(base = process.env.DATABASE_URL ?? '') {
-  const url = new URL(base);
-  url.pathname = `/${E2E_DATABASE}`;
-  return url.toString();
+export function e2eDatabaseUrl() {
+  return isolatedDatabaseUrl(
+    process.env.NORDICLUX_E2E_DATABASE_URL,
+    E2E_DATABASE,
+  ).toString();
 }
 
 function run(args: string[], databaseUrl: string) {
   execFileSync('npm', args, {
     stdio: 'inherit',
     shell: process.platform === 'win32',
-    env: { ...process.env, DATABASE_URL: databaseUrl, NODE_ENV: 'development' },
+    env: {
+      ...process.env,
+      ...isolatedServiceSettings,
+      DATABASE_URL: databaseUrl,
+      NODE_ENV: 'development',
+    },
   });
 }
 
 export async function buildE2eDatabase() {
-  const base = process.env.DATABASE_URL;
-  if (!base) throw new Error('DATABASE_URL is not set.');
-  const databaseUrl = e2eDatabaseUrl(base);
+  const databaseUrl = e2eDatabaseUrl();
 
   if (process.env.E2E_REUSE_DB === '1') return databaseUrl;
 
   // `postgres` is the maintenance database: DROP DATABASE cannot run from
   // inside the database being dropped.
-  const admin = new URL(base);
+  const admin = new URL(databaseUrl);
   admin.pathname = '/postgres';
   const client = postgres(admin.toString(), { max: 1 });
   try {
@@ -58,16 +60,19 @@ export async function buildE2eDatabase() {
 
   // Reuses the shipped scripts rather than a second setup path that can drift.
   run(['run', 'db:migrate'], databaseUrl);
-  run(['run', 'db:seed', '--', '--no-demo-catalogue'], databaseUrl);
-  run(['run', 'migrate:catalogue'], databaseUrl);
+  run(
+    [
+      'run',
+      'db:seed',
+      '--',
+      '--skip-demo-media-generation',
+      '--quiet-credentials',
+    ],
+    databaseUrl,
+  );
   run(['run', 'routine:rules'], databaseUrl);
-  // Order history built from the real catalogue: the returns and review flows
-  // both need a delivered order that points at a product that exists.
-  run(['run', 'seed:sample-orders'], databaseUrl);
 
-  // The real catalogue ships one or two units of most SKUs. A suite that buys
-  // on every run would exhaust that within minutes, so this copy is topped up.
-  // Genuinely out-of-stock SKUs stay at zero so that state stays reachable.
+  // Parallel checkout specs share the test catalogue. Leave zero-stock fixtures intact.
   const seeded = postgres(databaseUrl, { max: 1 });
   try {
     await seeded`UPDATE inventory_items SET on_hand = 500 WHERE on_hand > 0`;
@@ -75,31 +80,7 @@ export async function buildE2eDatabase() {
     await seeded.end();
   }
 
-  await clearRateLimits();
   return databaseUrl;
-}
-
-/**
- * Every request in the suite arrives from the same loopback address, so a full
- * run spends a real share of the checkout and login buckets. Clearing them
- * between runs keeps the limits themselves at their production values.
- */
-async function clearRateLimits() {
-  if (!process.env.REDIS_URL) return;
-  const redis = new Redis(process.env.REDIS_URL, {
-    maxRetriesPerRequest: 1,
-    lazyConnect: true,
-  });
-  try {
-    await redis.connect();
-    const keys = await redis.keys('rl:*');
-    if (keys.length) await redis.del(...keys);
-  } catch {
-    // No cache running: the app falls back to its in-process limiter, which
-    // starts empty with the dev server anyway.
-  } finally {
-    redis.disconnect();
-  }
 }
 
 // `import.meta.main` is true only when this file is the entry point, so the

@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { DEFAULT_CURRENCY } from '@/lib/money';
 import { cn } from '@/lib/cn';
 import { formatMoney } from '@/lib/money';
 import {
@@ -237,7 +238,7 @@ function PriceFilter({
         ))}
         <div className="flex items-center gap-3">
           <label className="flex-1">
-            <span className="sr-only">Minimum price in US dollars</span>
+            <span className="sr-only">Minimum price in {DEFAULT_CURRENCY}</span>
             <input
               type="number"
               name="min"
@@ -256,7 +257,7 @@ function PriceFilter({
             to
           </span>
           <label className="flex-1">
-            <span className="sr-only">Maximum price in US dollars</span>
+            <span className="sr-only">Maximum price in {DEFAULT_CURRENCY}</span>
             <input
               type="number"
               name="max"
@@ -713,12 +714,12 @@ export function ListingBody({
   );
 
   return (
-    <div className="grid gap-x-12 gap-y-8 lg:grid-cols-[16rem_1fr] xl:grid-cols-[18rem_1fr]">
+    <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-x-12 gap-y-8 lg:grid-cols-[16rem_minmax(0,1fr)] xl:grid-cols-[18rem_minmax(0,1fr)]">
       {/* Desktop rail */}
       <aside className="hidden lg:block">{sidebar}</aside>
 
-      <div>
-        <div className="border-line mb-8 flex items-center justify-between gap-4 border-b pb-4">
+      <div className="min-w-0">
+        <div className="border-line mb-8 flex flex-wrap items-center justify-between gap-4 border-b pb-4">
           <p className="text-fg-subtle text-xs tabular-nums">
             {result.total} {result.total === 1 ? 'product' : 'products'}
           </p>

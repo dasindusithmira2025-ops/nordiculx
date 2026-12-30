@@ -1,3 +1,4 @@
+import './use-isolated-database';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
 /**
@@ -6,12 +7,9 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
  * These run against a real seeded Postgres, because the defects they exist to
  * catch — a correlated subquery binding to the wrong column, a filter that
  * silently matches nothing — are invisible to a mocked database. They are
- * skipped when no database is reachable so `npm test` still works offline.
- *
- *   docker compose up -d postgres && npm run db:migrate && npm run db:seed
+ * run with npm run test:integration against the isolated fixture database.
  */
 
-let available = false;
 let listProducts: typeof import('@/lib/catalogue/products').listProducts;
 let getProductFacets: typeof import('@/lib/catalogue/products').getProductFacets;
 let getProductBySlug: typeof import('@/lib/catalogue/products').getProductBySlug;
@@ -21,18 +19,13 @@ let search: typeof import('@/lib/catalogue/search').search;
 let connection: typeof import('@/lib/db').sql;
 
 beforeAll(async () => {
-  try {
-    const db = await import('@/lib/db');
-    connection = db.sql;
-    await db.db.execute((await import('drizzle-orm')).sql`SELECT 1`);
-    ({ listProducts, getProductFacets, getProductBySlug } =
-      await import('@/lib/catalogue/products'));
-    ({ getConcerns, getBrands } = await import('@/lib/catalogue/taxonomy'));
-    ({ search } = await import('@/lib/catalogue/search'));
-    available = true;
-  } catch {
-    available = false;
-  }
+  const db = await import('@/lib/db');
+  connection = db.sql;
+  await db.db.execute((await import('drizzle-orm')).sql`SELECT 1`);
+  ({ listProducts, getProductFacets, getProductBySlug } =
+    await import('@/lib/catalogue/products'));
+  ({ getConcerns, getBrands } = await import('@/lib/catalogue/taxonomy'));
+  ({ search } = await import('@/lib/catalogue/search'));
 });
 
 /**
@@ -48,7 +41,6 @@ let multiVariantSlug: string | null = null;
 let sampleCategorySlug: string | null = null;
 
 beforeAll(async () => {
-  if (!available) return;
   const brands = await getBrands();
   const withProducts = brands.filter((b) => Number(b.productCount ?? 0) > 0);
   // A brand filter can only be shown to narrow the set when another brand exists.
@@ -71,27 +63,15 @@ beforeAll(async () => {
   }
 });
 
-const dbIt = (name: string, fn: () => Promise<void>) =>
-  it(name, async () => {
-    if (!available) {
-      console.warn(`skipped (no database): ${name}`);
-      return;
-    }
-    await fn();
-  });
-
-/** Skips when the seeded catalogue cannot supply the fixture the test needs. */
+/** The seeded catalogue must supply each fixture in the integration workflow. */
 const withFixture = (
   name: string,
   fixture: () => string | null,
   fn: (value: string) => Promise<void>,
 ) =>
-  dbIt(name, async () => {
+  it(name, async () => {
     const value = fixture();
-    if (!value) {
-      console.warn(`skipped (catalogue has no suitable fixture): ${name}`);
-      return;
-    }
+    if (!value) throw new Error(`Missing seeded catalogue fixture: ${name}`);
     await fn(value);
   });
 
@@ -102,14 +82,14 @@ describe('taxonomy counts', () => {
    * the subquery that resolved to products.id, so every count silently
    * returned 0 — no error, no crash, just a homepage section that vanished.
    */
-  dbIt('concern product counts are populated, not silently zero', async () => {
+  it('concern product counts are populated, not silently zero', async () => {
     const concerns = await getConcerns();
     expect(concerns.length).toBeGreaterThan(0);
     const total = concerns.reduce((sum, c) => sum + Number(c.productCount), 0);
     expect(total).toBeGreaterThan(0);
   });
 
-  dbIt('brand product counts are populated, not silently zero', async () => {
+  it('brand product counts are populated, not silently zero', async () => {
     const brands = await getBrands();
     expect(brands.length).toBeGreaterThan(0);
     const total = brands.reduce((sum, b) => sum + Number(b.productCount), 0);
@@ -118,20 +98,17 @@ describe('taxonomy counts', () => {
 });
 
 describe('listProducts', () => {
-  dbIt(
-    'returns published products with resolved prices and imagery',
-    async () => {
-      const result = await listProducts({ pageSize: 6 });
-      expect(result.items.length).toBeGreaterThan(0);
-      for (const item of result.items) {
-        expect(item.effectivePrice).toBeGreaterThan(0);
-        expect(item.brandName).toBeTruthy();
-        expect(item.image).not.toBeNull();
-      }
-    },
-  );
+  it('returns published products with resolved prices and imagery', async () => {
+    const result = await listProducts({ pageSize: 6 });
+    expect(result.items.length).toBeGreaterThan(0);
+    for (const item of result.items) {
+      expect(item.effectivePrice).toBeGreaterThan(0);
+      expect(item.brandName).toBeTruthy();
+      expect(item.image).not.toBeNull();
+    }
+  });
 
-  dbIt('paginates without overlapping between pages', async () => {
+  it('paginates without overlapping between pages', async () => {
     const first = await listProducts({ pageSize: 4, page: 1, sort: 'name' });
     const second = await listProducts({ pageSize: 4, page: 2, sort: 'name' });
     const overlap = first.items.filter((a) =>
@@ -156,7 +133,7 @@ describe('listProducts', () => {
     },
   );
 
-  dbIt('filters by concern', async () => {
+  it('filters by concern', async () => {
     const filtered = await listProducts({
       pageSize: 96,
       filters: { concernSlugs: ['dryness-dehydration'] },
@@ -164,7 +141,7 @@ describe('listProducts', () => {
     expect(filtered.items.length).toBeGreaterThan(0);
   });
 
-  dbIt('a parent category includes its children', async () => {
+  it('a parent category includes its children', async () => {
     const parent = await listProducts({
       pageSize: 96,
       filters: { categorySlugs: ['skincare'] },
@@ -177,7 +154,7 @@ describe('listProducts', () => {
     expect(parent.total).toBeGreaterThan(child.total);
   });
 
-  dbIt('in-stock filter excludes sold-out products', async () => {
+  it('in-stock filter excludes sold-out products', async () => {
     const inStock = await listProducts({
       pageSize: 96,
       filters: { inStockOnly: true },
@@ -185,24 +162,21 @@ describe('listProducts', () => {
     expect(inStock.items.every((p) => p.inStock)).toBe(true);
   });
 
-  dbIt('price sort is monotonic', async () => {
+  it('price sort is monotonic', async () => {
     const asc = await listProducts({ pageSize: 96, sort: 'price-asc' });
     const prices = asc.items.map((p) => p.effectivePrice);
     expect([...prices].sort((a, b) => a - b)).toEqual(prices);
   });
 
-  dbIt(
-    'returns an empty result for a filter that matches nothing',
-    async () => {
-      const none = await listProducts({
-        pageSize: 12,
-        filters: { brandSlugs: ['no-such-brand'] },
-      });
-      expect(none.items).toHaveLength(0);
-      expect(none.total).toBe(0);
-      expect(none.totalPages).toBe(1);
-    },
-  );
+  it('returns an empty result for a filter that matches nothing', async () => {
+    const none = await listProducts({
+      pageSize: 12,
+      filters: { brandSlugs: ['no-such-brand'] },
+    });
+    expect(none.items).toHaveLength(0);
+    expect(none.total).toBe(0);
+    expect(none.totalPages).toBe(1);
+  });
 });
 
 describe('facets', () => {
@@ -236,7 +210,7 @@ describe('facets', () => {
     },
   );
 
-  dbIt('the price range ignores its own bounds', async () => {
+  it('the price range ignores its own bounds', async () => {
     const full = await getProductFacets({});
     const bounded = await getProductFacets({
       minPrice: full.priceRange.min,
@@ -292,7 +266,7 @@ describe('getProductBySlug', () => {
     },
   );
 
-  dbIt('returns null for an unknown slug rather than throwing', async () => {
+  it('returns null for an unknown slug rather than throwing', async () => {
     expect(await getProductBySlug('does-not-exist')).toBeNull();
   });
 });
@@ -307,17 +281,17 @@ describe('search', () => {
     },
   );
 
-  dbIt('matches a partial word', async () => {
+  it('matches a partial word', async () => {
     const results = await search('clea');
     expect(results.products.length).toBeGreaterThan(0);
   });
 
-  dbIt('returns nothing for a query below the minimum length', async () => {
+  it('returns nothing for a query below the minimum length', async () => {
     const results = await search('a');
     expect(results.total).toBe(0);
   });
 
-  dbIt('returns an empty result set for gibberish', async () => {
+  it('returns an empty result set for gibberish', async () => {
     const results = await search('zzzzqqqqxxxx');
     expect(results.total).toBe(0);
   });
@@ -325,5 +299,5 @@ describe('search', () => {
 
 // Close the pool so vitest exits cleanly.
 afterAll(async () => {
-  if (available && connection) await connection.end();
+  if (connection) await connection.end();
 });

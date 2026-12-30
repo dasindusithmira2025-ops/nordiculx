@@ -68,7 +68,7 @@ export const newsletterSchema = z.object({
   source: z.string().max(50).default('footer'),
   // Explicit consent, required — a pre-ticked box is not consent.
   consent: z
-    .union([z.literal('on'), z.literal('true'), z.boolean()])
+    .union([z.literal('on'), z.literal('true'), z.literal(true)])
     .transform(() => true),
 });
 

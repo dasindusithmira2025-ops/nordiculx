@@ -19,6 +19,7 @@ import { reviewEligibility } from '@/lib/reviews';
 import { trackEvent } from '@/lib/analytics';
 import { DEFAULT_CURRENCY } from '@/lib/money';
 import { CheckIcon } from '@/components/ui/icons';
+import { validProductImageSource } from '@/lib/product-image-source';
 
 export async function generateMetadata({
   params,
@@ -33,14 +34,18 @@ export async function generateMetadata({
     product.seoDescription ?? product.excerpt ?? product.subtitle ?? undefined;
 
   return {
-    title: product.seoTitle ?? `${product.name} — ${product.brandName}`,
+    title:
+      product.seoTitle ?? `${product.name} — ${product.brandName} | Nordic Lux`,
     description,
     alternates: { canonical: `/product/${product.slug}` },
     openGraph: {
       type: 'website',
       title: product.name,
       description,
-      images: product.image ? [{ url: product.image.url }] : undefined,
+      images: [
+        validProductImageSource(product.image?.url) ??
+          '/media/editorial/hero-primary.webp',
+      ],
     },
   };
 }
@@ -61,20 +66,27 @@ function productJsonLd(product: ProductDetailView) {
     description: product.excerpt ?? product.subtitle ?? undefined,
     sku: product.variants[0]?.sku,
     brand: { '@type': 'Brand', name: product.brandName },
-    image: product.media.map((m) => `${publicConfig.appUrl}${m.url}`),
-    offers: {
-      '@type': 'AggregateOffer',
-      priceCurrency: DEFAULT_CURRENCY,
-      lowPrice: (product.effectivePrice / 100).toFixed(2),
-      highPrice: (
-        Math.max(...product.variants.map((v) => v.effectivePrice), 0) / 100
-      ).toFixed(2),
-      offerCount: product.variants.length,
-      availability: inStock
-        ? 'https://schema.org/InStock'
-        : 'https://schema.org/OutOfStock',
-      url: `${publicConfig.appUrl}/product/${product.slug}`,
-    },
+    image: product.media.flatMap((media) => {
+      const source = validProductImageSource(media.url);
+      return source ? [new URL(source, publicConfig.appUrl).href] : [];
+    }),
+    offers:
+      product.variants.length > 0
+        ? {
+            '@type': 'AggregateOffer',
+            priceCurrency: DEFAULT_CURRENCY,
+            lowPrice: (product.effectivePrice / 100).toFixed(2),
+            highPrice: (
+              Math.max(...product.variants.map((v) => v.effectivePrice), 0) /
+              100
+            ).toFixed(2),
+            offerCount: product.variants.length,
+            availability: inStock
+              ? 'https://schema.org/InStock'
+              : 'https://schema.org/OutOfStock',
+            url: `${publicConfig.appUrl}/product/${product.slug}`,
+          }
+        : undefined,
     ...(product.ratingCount > 0
       ? {
           aggregateRating: {

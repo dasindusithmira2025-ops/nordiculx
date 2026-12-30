@@ -1,3 +1,4 @@
+import './use-isolated-database';
 import { afterAll, describe, it, expect, beforeAll } from 'vitest';
 
 /**
@@ -9,12 +10,9 @@ import { afterAll, describe, it, expect, beforeAll } from 'vitest';
  * zero for everything and silently degrades to alphabetical, which looks
  * perfectly fine on screen and is completely wrong.
  *
- * Skipped when no database is reachable, so `npm test` still works offline.
- *
- *   docker compose up -d postgres && npm run db:migrate && npm run db:seed
+ * Run with npm run test:integration against the isolated fixture database.
  */
 
-let available = false;
 let listProducts: typeof import('@/lib/catalogue/products').listProducts;
 let getTopSellingBrands: typeof import('@/lib/catalogue/taxonomy').getTopSellingBrands;
 let listBrandsForMerchandising: typeof import('@/lib/admin/brands').listBrandsForMerchandising;
@@ -23,41 +21,22 @@ let connection: typeof import('@/lib/db').sql;
 let raw: typeof import('drizzle-orm').sql;
 
 beforeAll(async () => {
-  try {
-    const db = await import('@/lib/db');
-    ({ sql: raw } = await import('drizzle-orm'));
-    database = db.db;
-    connection = db.sql;
-    await database.execute(raw`SELECT 1`);
-    ({ listProducts } = await import('@/lib/catalogue/products'));
-    ({ getTopSellingBrands } = await import('@/lib/catalogue/taxonomy'));
-    ({ listBrandsForMerchandising } = await import('@/lib/admin/brands'));
-    available = true;
-  } catch {
-    available = false;
-  }
+  const db = await import('@/lib/db');
+  ({ sql: raw } = await import('drizzle-orm'));
+  database = db.db;
+  connection = db.sql;
+  await database.execute(raw`SELECT 1`);
+  ({ listProducts } = await import('@/lib/catalogue/products'));
+  ({ getTopSellingBrands } = await import('@/lib/catalogue/taxonomy'));
+  ({ listBrandsForMerchandising } = await import('@/lib/admin/brands'));
 });
 
 afterAll(async () => {
-  if (available) await connection.end();
+  if (connection) await connection.end();
 });
 
-/**
- * `available` is only known once `beforeAll` has tried to connect, which is
- * after collection — so the guard has to be inside the test body. `it.runIf`
- * reads the flag while it is still false and skips the whole file.
- */
-const dbIt = (name: string, fn: () => Promise<void>) =>
-  it(name, async () => {
-    if (!available) {
-      console.warn(`skipped (no database): ${name}`);
-      return;
-    }
-    await fn();
-  });
-
 describe('Top Selling Brands', () => {
-  dbIt('returns published brands that have products', async () => {
+  it('returns published brands that have products', async () => {
     const brands = await getTopSellingBrands(8);
     expect(Array.isArray(brands)).toBe(true);
     for (const brand of brands) {
@@ -66,11 +45,9 @@ describe('Top Selling Brands', () => {
     }
   });
 
-  dbIt(
-    'fills the row even when nothing has sold — never returns empty on a stocked catalogue',
-    async () => {
-      const brands = await getTopSellingBrands(8);
-      const anyPublished = (await database.execute(raw`
+  it('fills the row even when nothing has sold — never returns empty on a stocked catalogue', async () => {
+    const brands = await getTopSellingBrands(8);
+    const anyPublished = (await database.execute(raw`
         SELECT COUNT(*)::int AS count FROM brands b
          WHERE b.status = 'published'
            AND EXISTS (SELECT 1 FROM products p
@@ -78,13 +55,12 @@ describe('Top Selling Brands', () => {
                           AND p.status = 'published' AND p.deleted_at IS NULL)
       `)) as unknown as { count: number }[];
 
-      if ((anyPublished[0]?.count ?? 0) > 0) {
-        expect(brands.length).toBeGreaterThan(0);
-      }
-    },
-  );
+    if ((anyPublished[0]?.count ?? 0) > 0) {
+      expect(brands.length).toBeGreaterThan(0);
+    }
+  });
 
-  dbIt('orders by units sold, ahead of alphabetical', async () => {
+  it('orders by units sold, ahead of alphabetical', async () => {
     const rows = await listBrandsForMerchandising();
     const selling = rows.filter(
       (r) => r.units > 0 && r.merchandisingRank === null,
@@ -96,7 +72,7 @@ describe('Top Selling Brands', () => {
     expect([...units].sort((a, b) => b - a)).toEqual(units);
   });
 
-  dbIt('counts only paid, un-cancelled orders', async () => {
+  it('counts only paid, un-cancelled orders', async () => {
     const [mine] = (await database.execute(raw`
       SELECT COALESCE(SUM(oi.quantity), 0)::int AS units
         FROM order_items oi
@@ -115,20 +91,20 @@ describe('Top Selling Brands', () => {
 });
 
 describe('best-selling product sort', () => {
-  dbIt('returns a full page without error', async () => {
+  it('returns a full page without error', async () => {
     const result = await listProducts({ sort: 'best-selling', pageSize: 12 });
     expect(result.items.length).toBeGreaterThan(0);
     expect(result.total).toBeGreaterThan(0);
   });
 
-  dbIt('puts in-stock products ahead of out-of-stock', async () => {
+  it('puts in-stock products ahead of out-of-stock', async () => {
     const result = await listProducts({ sort: 'best-selling', pageSize: 96 });
     const firstOut = result.items.findIndex((p) => !p.inStock);
     if (firstOut === -1) return;
     expect(result.items.slice(firstOut).every((p) => !p.inStock)).toBe(true);
   });
 
-  dbIt('ranks a flagged best seller above an unflagged one', async () => {
+  it('ranks a flagged best seller above an unflagged one', async () => {
     const flagged = (await database.execute(raw`
       SELECT p.slug FROM products p
        WHERE p.best_seller AND p.status = 'published' AND p.deleted_at IS NULL
@@ -149,7 +125,7 @@ describe('best-selling product sort', () => {
 });
 
 describe('Pantry retirement', () => {
-  dbIt('leaves no published product in a retired pantry category', async () => {
+  it('leaves no published product in a retired pantry category', async () => {
     const rows = (await database.execute(raw`
         SELECT COUNT(*)::int AS count
           FROM products p
@@ -160,7 +136,7 @@ describe('Pantry retirement', () => {
     expect(rows[0]?.count ?? 0).toBe(0);
   });
 
-  dbIt('keeps historical order lines intact', async () => {
+  it('keeps historical order lines intact', async () => {
     // Archiving must never take order history with it. Any line that named a
     // pantry product still names it, with its purchase-time snapshot.
     const rows = (await database.execute(raw`
@@ -170,7 +146,7 @@ describe('Pantry retirement', () => {
     expect(rows[0]?.count ?? 0).toBe(0);
   });
 
-  dbIt('shows no pantry link in the storefront navigation', async () => {
+  it('shows no pantry link in the storefront navigation', async () => {
     const rows = (await database.execute(raw`
       SELECT COUNT(*)::int AS count FROM navigation_items
        WHERE enabled
@@ -182,7 +158,7 @@ describe('Pantry retirement', () => {
 });
 
 describe('skincare navigation', () => {
-  dbIt('carries all five requested entries exactly once', async () => {
+  it('carries all five requested entries exactly once', async () => {
     const rows = (await database.execute(raw`
       SELECT child.label, child.href, child.column_group
         FROM navigation_items child
