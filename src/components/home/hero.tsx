@@ -1,18 +1,7 @@
 import { EditorialImage } from '@/components/home/editorial-image';
 import { ButtonLink } from '@/components/ui/button';
 
-/**
- * Campaign hero.
- *
- * The one place on the site that gets to be loud. Full-bleed image on the dark
- * editorial surface, headline set in the display serif at fluid size, and
- * everything else deliberately quiet around it.
- *
- * The scrim is a two-stop gradient rather than a flat overlay so the image
- * keeps its depth at the top while the text stays legible at the bottom —
- * contrast is guaranteed by the scrim, not by hoping the artwork is dark
- * enough.
- */
+/** Campaign hero with live, CMS-managed copy and a full-bleed image. */
 export function Hero({
   eyebrow,
   title,
@@ -35,36 +24,65 @@ export function Hero({
   // Titles carry an explicit line break from the CMS so merchandising controls
   // where a headline turns, rather than leaving it to the viewport.
   const lines = title.split('\n');
+  const quietSeason = dark && imageUrl === '/media/editorial/hero-primary.webp';
 
   return (
     <section
       data-surface={dark ? 'ink' : 'paper'}
-      className="bg-surface text-fg relative isolate flex min-h-[34rem] items-end overflow-hidden md:min-h-[78dvh]"
+      className={`bg-surface text-fg relative isolate flex overflow-hidden ${
+        quietSeason
+          ? 'flex-col justify-center lg:min-h-[max(32rem,40vw)]'
+          : 'min-h-[34rem] items-end md:min-h-[78dvh]'
+      }`}
     >
       {imageUrl ? (
-        <>
+        <div
+          className={
+            quietSeason
+              ? 'relative aspect-[16/9] w-full lg:absolute lg:inset-0 lg:-z-10 lg:aspect-auto'
+              : 'absolute inset-0 -z-10'
+          }
+        >
           <EditorialImage
             src={imageUrl}
-            alt={imageAlt ?? ''}
+            alt={
+              quietSeason
+                ? 'Amber pump bottle and frosted dropper on a stone tray beside a cream towel'
+                : (imageAlt ?? '')
+            }
             fill
-            priority
+            preload
             sizes="100vw"
-            className="-z-20 object-cover"
+            className={
+              quietSeason ? 'object-cover object-[74%_center]' : 'object-cover'
+            }
           />
           <div
             aria-hidden
-            className="from-ink-950/85 via-ink-950/35 absolute inset-0 -z-10 bg-linear-to-t to-transparent"
+            className={
+              quietSeason
+                ? 'from-surface lg:from-ink-950/70 absolute inset-0 bg-linear-to-t from-0% to-transparent to-32% lg:bg-linear-to-r lg:to-58%'
+                : 'from-ink-950/85 via-ink-950/35 absolute inset-0 bg-linear-to-t to-transparent'
+            }
           />
-        </>
+        </div>
       ) : null}
 
-      <div className="page-x mx-auto w-full max-w-(--container-page) pt-32 pb-16 md:pb-24">
-        <div className="max-w-3xl">
+      <div
+        className={`page-x mx-auto w-full max-w-(--container-page) ${
+          quietSeason ? 'pt-4 pb-12 lg:py-16' : 'pt-32 pb-16 md:pb-24'
+        }`}
+      >
+        <div className={quietSeason ? 'max-w-2xl lg:w-[48%]' : 'max-w-3xl'}>
           {eyebrow ? (
             <p className="eyebrow animate-fade-up text-fg-muted">{eyebrow}</p>
           ) : null}
 
-          <h1 className="font-display text-display-xl mt-6">
+          <h1
+            className={`font-display text-display-xl mt-6 ${
+              quietSeason ? 'lg:[font-size:clamp(3.25rem,6.25vw,6.5rem)]' : ''
+            }`}
+          >
             {lines.map((line, i) => (
               <span key={i} className="animate-fade-up block">
                 {line}
